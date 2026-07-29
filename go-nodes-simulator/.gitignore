@@ -1,0 +1,10 @@
+*.exe
+*.exe~
+nodetester
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+report.json
+.claude/
