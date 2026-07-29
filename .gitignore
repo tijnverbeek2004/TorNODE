@@ -1,0 +1,20 @@
+# Go
+go-nodes-simulator/nodetester
+go-nodes-simulator/*.exe
+go-nodes-simulator/report.html
+go-nodes-simulator/internal/report/*.tmp
+
+# Python
+blockchain/.venv/
+blockchain/__pycache__/
+blockchain/**/__pycache__/
+blockchain/*.egg-info/
+blockchain/.pytest_cache/
+blockchain/.ruff_cache/
+*.pyc
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
