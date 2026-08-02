@@ -1,0 +1,99 @@
+# A TorNODE proof-of-authority devnet under chaos.
+#
+# Build the image first (it is not published anywhere — see blockchain/README.md):
+#   docker build -f docker/Dockerfile -t tornode:latest ../blockchain
+#
+# What this demonstrates: tornode rotates block proposal by *time slot* rather
+# than block height, so a validator going away costs you its slots and nothing
+# more. With 4 validators, losing one drops throughput to 3/4 — the chain does
+# not stall, and it recovers on its own when the node comes back. A height-based
+# rotation would deadlock forever at the dead validator's turn.
+nodes:
+  preset: tornode
+  count: 4
+  tornode:
+    chain_id: 7777
+    block_time: 1.0
+
+events:
+  # Let the network settle and produce blocks for 15s, then lose one validator.
+  - at: 15s
+    action: stop
+    target: node-2
+
+  # Lose a second. Two of four remain: production halves again but continues.
+  - at: 30s
+    action: stop
+    target: node-3
+
+  # Bring one back. It re-dials its peers and syncs the blocks it missed.
+  - at: 45s
+    action: restart
+    target: node-2
+
+  # Degrade the link on a survivor rather than killing it.
+  - at: 55s
+    action: latency
+    target: node-1
+    params:
+      ms: "300"
+
+  # Stack packet loss on top. These compose — the node ends up with both.
+  - at: 65s
+    action: loss
+    target: node-1
+    params:
+      percent: "10"
+
+  # Recover the link completely.
+  - at: 75s
+    action: heal
+    target: node-1
+
+assertions:
+  # Everyone is up and serving RPC before we touch anything.
+  - at: 10s
+    type: state
+    target: node-*
+    expect: running
+
+  # The chain is actually producing, not just running.
+  - at: 12s
+    type: exec
+    target: node-1
+    command: "curl -fsS http://127.0.0.1:8545/status"
+    contains: '"is_validator":true'
+
+  - at: 20s
+    type: state
+    target: node-2
+    expect: exited
+
+  # The point of the whole scenario: with half the validators dead, the chain
+  # must still be *advancing*, not merely still answering. Sample the height,
+  # wait, sample again.
+  - at: 35s
+    type: exec
+    target: node-1
+    command: >-
+      h1=$(curl -fsS http://127.0.0.1:8545/status | sed 's/.*"height":\([0-9]*\).*/\1/');
+      sleep 6;
+      h2=$(curl -fsS http://127.0.0.1:8545/status | sed 's/.*"height":\([0-9]*\).*/\1/');
+      echo "before=$h1 after=$h2";
+      [ "$h2" -gt "$h1" ] && echo LIVENESS_OK || echo LIVENESS_STALLED
+    contains: "LIVENESS_OK"
+
+  - at: 50s
+    type: state
+    target: node-2
+    expect: running
+
+  # After healing, node-1 still answers a standard Ethereum JSON-RPC call.
+  - at: 85s
+    type: exec
+    target: node-1
+    command: >-
+      curl -fsS -X POST http://127.0.0.1:8545
+      -H 'content-type: application/json'
+      -d '{"jsonrpc":"2.0","id":1,"method":"eth_chainId","params":[]}'
+    contains: '"result":"0x1e61"'

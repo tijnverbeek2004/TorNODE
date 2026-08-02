@@ -16,12 +16,23 @@ type NodeSpec struct {
 	Network  string            `yaml:"network,omitempty"` // auto-generated if empty
 	Env      map[string]string `yaml:"env,omitempty"`
 	Command  []string          `yaml:"command,omitempty"`
-	Preset   string            `yaml:"preset,omitempty"`   // "ethereum", "bitcoin", "cosmos", "solana", or empty
+	Preset   string            `yaml:"preset,omitempty"`   // "tornode", "ethereum", "bitcoin", "cosmos", "solana", or empty
 	Ethereum *EthereumConfig   `yaml:"ethereum,omitempty"` // settings for preset: ethereum
 	Bitcoin  *BitcoinConfig    `yaml:"bitcoin,omitempty"`  // settings for preset: bitcoin
 	Cosmos   *CosmosConfig     `yaml:"cosmos,omitempty"`   // settings for preset: cosmos
 	Solana   *SolanaConfig     `yaml:"solana,omitempty"`   // settings for preset: solana
+	TorNode  *TorNodeConfig    `yaml:"tornode,omitempty"`  // settings for preset: tornode
 	Binary   *CustomBinary     `yaml:"binary,omitempty"`   // inject a custom P2P binary into containers
+}
+
+// TorNodeConfig holds settings for a TorNODE proof-of-authority devnet.
+type TorNodeConfig struct {
+	ChainID   int     `yaml:"chain_id"`   // chain ID (default: 7777)
+	BlockTime float64 `yaml:"block_time"` // seconds per slot (default: 2.0)
+	// Validators is how many of the nodes seal blocks. Defaults to all of them.
+	// Setting it lower gives you non-validating nodes to chaos-test separately
+	// from the ones that produce blocks.
+	Validators int `yaml:"validators"`
 }
 
 // EthereumConfig holds settings for a Clique PoA devnet.

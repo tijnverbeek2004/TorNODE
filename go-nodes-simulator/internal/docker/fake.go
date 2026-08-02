@@ -34,8 +34,15 @@ type Fake struct {
 	// Failures let a test force a specific call to error.
 	FailList    error
 	FailInspect error
+	FailPull    error
+
+	// LocalImages marks images as already present, so no pull is attempted.
+	LocalImages map[string]bool
+	Pulled      []string
 
 	RemovedNodes []string
+	// ExecUsers records the user each ExecAsUser call requested.
+	ExecUsers []string
 }
 
 // FakeExecResult is a canned response for a single command.
@@ -58,6 +65,7 @@ func NewFake(names ...string) *Fake {
 		Stats:       map[string]ntypes.ContainerStats{},
 		ExecResults: map[string]FakeExecResult{},
 		Networks:    map[string]bool{},
+		LocalImages: map[string]bool{},
 	}
 	for i, name := range names {
 		f.Nodes[name] = &ntypes.NodeStatus{
@@ -88,7 +96,19 @@ func (f *Fake) SetRestarts(name string, count int) {
 	}
 }
 
-func (f *Fake) PullImage(context.Context, string, io.Writer) error { return nil }
+// LocalImages are treated as already present, so PullImage is never needed.
+func (f *Fake) ImageExists(_ context.Context, name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.LocalImages[name]
+}
+
+func (f *Fake) PullImage(context.Context, string, io.Writer) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.Pulled = append(f.Pulled, "pulled")
+	return f.FailPull
+}
 
 func (f *Fake) CreateNetwork(_ context.Context, name string) (string, error) {
 	f.mu.Lock()
@@ -215,6 +235,13 @@ func (f *Fake) CopyToContainer(context.Context, string, string, string, []byte, 
 
 func (f *Fake) CopyFileToContainer(context.Context, string, string, string, string) error {
 	return nil
+}
+
+func (f *Fake) ExecAsUser(ctx context.Context, container, user string, cmd []string) (string, error) {
+	f.mu.Lock()
+	f.ExecUsers = append(f.ExecUsers, user)
+	f.mu.Unlock()
+	return f.Exec(ctx, container, cmd)
 }
 
 func (f *Fake) Exec(_ context.Context, container string, cmd []string) (string, error) {

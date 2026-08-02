@@ -32,6 +32,7 @@ func Load(path string) (*types.Scenario, error) {
 func validate(s *types.Scenario) error {
 	// Validate preset and set defaults.
 	validPresets := map[string]bool{
+		"tornode":  true,
 		"ethereum": true,
 		"bitcoin":  true,
 		"cosmos":   true,
@@ -39,7 +40,9 @@ func validate(s *types.Scenario) error {
 	}
 	if s.Nodes.Preset != "" {
 		if !validPresets[s.Nodes.Preset] {
-			return fmt.Errorf("unknown preset %q (supported: ethereum, bitcoin, cosmos, solana)", s.Nodes.Preset)
+			return fmt.Errorf(
+				"unknown preset %q (supported: tornode, ethereum, bitcoin, cosmos, solana)",
+				s.Nodes.Preset)
 		}
 	}
 
@@ -60,10 +63,26 @@ func validate(s *types.Scenario) error {
 		if s.Nodes.Solana == nil {
 			s.Nodes.Solana = &types.SolanaConfig{}
 		}
+	case "tornode":
+		if s.Nodes.TorNode == nil {
+			s.Nodes.TorNode = &types.TorNodeConfig{}
+		}
+		if s.Nodes.TorNode.Validators < 0 {
+			return fmt.Errorf("tornode.validators must not be negative")
+		}
+		if s.Nodes.TorNode.Validators > s.Nodes.Count {
+			return fmt.Errorf(
+				"tornode.validators (%d) exceeds nodes.count (%d)",
+				s.Nodes.TorNode.Validators, s.Nodes.Count)
+		}
+		if s.Nodes.TorNode.BlockTime < 0 {
+			return fmt.Errorf("tornode.block_time must not be negative")
+		}
 	}
 
 	if s.Nodes.Image == "" && s.Nodes.Preset == "" {
-		return fmt.Errorf("nodes.image is required (or use a preset: ethereum, bitcoin, cosmos, solana)")
+		return fmt.Errorf(
+			"nodes.image is required (or use a preset: tornode, ethereum, bitcoin, cosmos, solana)")
 	}
 
 	if s.Nodes.Binary != nil && s.Nodes.Binary.Path == "" {

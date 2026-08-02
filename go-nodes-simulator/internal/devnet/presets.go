@@ -11,6 +11,8 @@ import (
 // DefaultImageForPreset returns the default Docker image for a preset.
 func DefaultImageForPreset(preset string) string {
 	switch preset {
+	case "tornode":
+		return DefaultTorNodeImage
 	case "ethereum":
 		return DefaultEthImage()
 	case "bitcoin":
@@ -27,6 +29,9 @@ func DefaultImageForPreset(preset string) string {
 // SetupPreset runs the preset-specific setup after containers are created.
 func SetupPreset(ctx context.Context, sc *types.Scenario, dc docker.API, networkName string, nodeNames []string, statusFn func(string)) error {
 	switch sc.Nodes.Preset {
+	case "tornode":
+		tn := NewTorNodeDevnet(dc, networkName, *sc.Nodes.TorNode)
+		return tn.Setup(ctx, nodeNames, statusFn)
 	case "ethereum":
 		eth := NewEthDevnet(dc, networkName, *sc.Nodes.Ethereum)
 		return eth.Setup(ctx, nodeNames, statusFn)
@@ -47,6 +52,10 @@ func SetupPreset(ctx context.Context, sc *types.Scenario, dc docker.API, network
 // WaitForBlocks waits for the preset-specific chain to produce blocks.
 func WaitForBlocks(ctx context.Context, preset string, dc docker.API, networkName string, nodeNames []string, sc *types.Scenario) error {
 	switch preset {
+	case "tornode":
+		tn := NewTorNodeDevnet(dc, networkName, *sc.Nodes.TorNode)
+		tn.nodes = nodeNames
+		return tn.WaitForBlocks(ctx)
 	case "ethereum":
 		eth := NewEthDevnet(dc, networkName, *sc.Nodes.Ethereum)
 		eth.nodes = make([]ethNode, len(nodeNames))

@@ -17,6 +17,7 @@ import (
 //
 // *Client implements this. Tests use a fake.
 type API interface {
+	ImageExists(ctx context.Context, imageName string) bool
 	PullImage(ctx context.Context, imageName string, out io.Writer) error
 
 	CreateNetwork(ctx context.Context, name string) (string, error)
@@ -36,6 +37,7 @@ type API interface {
 	CopyFileToContainer(ctx context.Context, containerName, destDir, destName, hostPath string) error
 
 	Exec(ctx context.Context, containerName string, cmd []string) (string, error)
+	ExecAsUser(ctx context.Context, containerName, user string, cmd []string) (string, error)
 
 	Close() error
 }

@@ -56,14 +56,17 @@ and an Ethereum JSON-RPC verified end to end against stock `web3.py`. A validato
 and the chain keeps producing; restart it and it resyncs. 138 tests. Solana RPC is partially
 implemented and says so explicitly rather than guessing. Persistence is still to do.
 
-**`go-nodes-simulator/` (nodetester) — working, with known bugs.** ~3,400 lines of real chaos
-tooling: 14 chaos actions, 4 devnet presets, assertions, scheduling, a TUI, JSON reports. A full
-audit is in [AUDIT.md](AUDIT.md); the findings are sequenced into [ROADMAP.md](ROADMAP.md). CI now
-covers it (it previously had none).
+**`go-nodes-simulator/` (nodetester) — working.** 14 chaos actions, 5 devnet presets, assertions,
+scheduling, a TUI, JSON reports. Every correctness bug from the audit is fixed, the TUI and CI
+runners share one engine, and the packages that were untestable now have unit tests. A full audit
+is in [AUDIT.md](AUDIT.md); progress against it is tracked in [ROADMAP.md](ROADMAP.md).
 
-**Not yet connected.** nodetester cannot drive a tornode devnet yet — that's the next milestone
-(ROADMAP, Go items 10–12). The node image and its zero-coordination bootstrap already exist, so
-it is mostly wiring.
+**The two halves are connected.** `nodetester` has a `tornode` preset, so one command builds a
+four-validator TorNODE devnet, kills validators, degrades links, and asserts the chain survives:
+
+```bash
+cd go-nodes-simulator && ./nodetester run examples/tornode-devnet.yaml
+```
 
 See [ROADMAP.md](ROADMAP.md) for the full picture.
 

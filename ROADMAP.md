@@ -29,37 +29,52 @@
 
 Findings from the full audit in [AUDIT.md](AUDIT.md) — bug references below point there.
 
-### Correctness (do first)
+### Correctness — **all done**
 
-1. **Done** — Add Go CI (`build`, `vet`, `test -race`, tidy check). There was none; a data race
+Every item below is fixed and verified; several were confirmed against live Docker rather than
+only in tests.
+
+1. **Done** — Go CI (`build`, `vet`, `test -race`, tidy check). There was none; a data race
    shipped as a direct result.
 2. **Done** — `go mod tidy` (bubbletea/bubbles/lipgloss were mislabelled indirect).
-3. Fix the data race on the assertions slice (AUDIT §3.1) — unguarded read in
-   `internal/metrics/collector.go:99`.
-4. Populate `RestartCount` (AUDIT §3.2). `InspectNode` is the only thing that sets it and has zero
-   callers, so `RESTARTS` reads 0 everywhere — **confirmed against a live run**.
-5. Make the TUI exit non-zero when assertions fail (AUDIT §3.3); today `--ci` and the TUI disagree.
-6. Clean up containers on interrupt (AUDIT §3.4) and stop the stats collector before closing the
-   TUI channel (AUDIT §3.5).
+3. **Done** — Data race on the assertions slice (AUDIT §3.1).
+4. **Done** — `RESTARTS` always 0 (AUDIT §3.2). Two bugs in one: `Snapshot` never read the
+   inspect data, *and* Docker's `RestartCount` only counts restart-**policy** restarts, never an
+   explicit `docker restart`. nodetester now counts its own and adds Docker's on top.
+5. **Done** — TUI exits non-zero on failing assertions (AUDIT §3.3), matching `--ci`.
+6. **Done** — Cleanup on interrupt (AUDIT §3.4) and an ordered stats-collector shutdown
+   (AUDIT §3.5).
+7. **Done** — Exec output preserved on failure, so `expect: failure` + `contains:` works
+   (AUDIT §3.6); install one-liner precedence (§3.8); custom-network cleanup (§3.9); http
+   quoting (§3.11).
+8. **Done** — Chaos actions run as root, so network chaos works against images that drop
+   privileges. Found by running the tornode preset, whose image runs unprivileged.
 
-### Structure
+### Structure — **done**
 
-7. Extract one `internal/engine` package; `ui` and `ci` become reporters over it. They are
-   currently a ~200-line copy-paste fork that has already drifted (AUDIT §4.1).
-8. Extract a `docker.API` interface so `chaos`/`assert`/`devnet`/`metrics` are testable without a
-   daemon; add tests for the pure logic (AUDIT §4.2). Eleven packages, zero test files today.
-9. Make netem chaos actions compose instead of clobber, and give `heal` a way to remove `tc`
-   qdiscs — right now injected latency is permanent (AUDIT §3.7).
+9. **Done** — One `internal/engine`; `ui` and `ci` are reporters over it (AUDIT §4.1).
+10. **Done** — `docker.API` interface plus a `Fake`, so `chaos`/`assert`/`metrics`/`engine` have
+    real unit tests (AUDIT §4.2).
+11. **Done** — netem impairments compose instead of clobbering, and `heal` clears `tc` qdiscs
+    (AUDIT §3.7).
 
-### tornode integration
+### tornode integration — **done**
 
-10. Add a `tornode` preset mirroring the existing `ethereum`/`bitcoin`/`cosmos`/`solana` presets in
-    [internal/devnet/presets.go](go-nodes-simulator/internal/devnet/presets.go), wired into
-    `DefaultImageForPreset` and `SetupPreset`. The node image and its no-coordination bootstrap
-    (`--dev-validators N --node-index I`) already exist.
-11. `WaitForBlocks` for the preset — poll `GET /status` and wait for `height > 0`.
-12. Scenario examples running chaos against a tornode devnet.
-13. (Later) custom binary injection pointed at a user's own client speaking tornode's RPC/gossip.
+12. **Done** — `tornode` preset in
+    [internal/devnet/tornode.go](go-nodes-simulator/internal/devnet/tornode.go), wired into
+    `DefaultImageForPreset`, `SetupPreset`, and `WaitForBlocks`.
+13. **Done** — [examples/tornode-devnet.yaml](go-nodes-simulator/examples/tornode-devnet.yaml):
+    kills two of four validators, asserts the chain is still *advancing*, restarts one, layers
+    latency and loss, heals, and finishes with a real `eth_chainId` call. 6/6 assertions pass.
+14. (Later) custom binary injection pointed at a user's own client speaking tornode's RPC/gossip.
+
+### Still open
+
+15. No HTML report yet (AUDIT §8) — the JSON report already carries everything it needs.
+16. `nodetester validate`, `logs`, and a global `--timeout` (AUDIT §7). `--keep` is done.
+17. Bitcoin's `block_time` is still dead config and the preset never mines after setup
+    (AUDIT §3.10).
+18. Concurrent runs still collide on a global `nodetester` label (AUDIT §3.12).
 
 ## Hosting a public devnet for free
 
@@ -76,5 +91,9 @@ something worth keeping online:
 A working loop of: write a node client → point it at a local tornode devnet → run it through
 nodetester chaos scenarios → see how it holds up under stop/restart/latency/partition.
 
-Steps 1–4 and 6 of the blockchain half are done, so the devnet end of that loop exists today. What
-remains is wiring nodetester to drive it (Go items 10–12).
+**This loop now works.** `nodetester run examples/tornode-devnet.yaml` builds a four-validator
+tornode devnet, kills validators, degrades links, and asserts the chain survives it — including a
+stock Ethereum JSON-RPC call against a node mid-chaos.
+
+What is left is polish rather than plumbing: persistence for tornode, the Solana account model,
+and the reporting/UX items above.

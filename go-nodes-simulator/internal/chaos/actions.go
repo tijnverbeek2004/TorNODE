@@ -172,6 +172,16 @@ func (e *Executor) resolveTargets(ctx context.Context, pattern string) ([]string
 	return allMatched, nil
 }
 
+// execRoot runs a command as root inside a container.
+//
+// Every privileged chaos operation goes through this. Node images that follow
+// good practice run their process as an unprivileged user, and tc / iptables /
+// package installs all need root — so using the image's default user made
+// network chaos fail on exactly the images most worth testing.
+func (e *Executor) execRoot(ctx context.Context, target string, cmd []string) (string, error) {
+	return e.docker.ExecAsUser(ctx, target, "root", cmd)
+}
+
 // shellQuote wraps a value in single quotes, escaping any it contains.
 //
 // Header values and URLs are interpolated into an `sh -c` string. Only the body
@@ -213,8 +223,10 @@ func (e *Executor) ensurePackage(ctx context.Context, target, binary, pkg string
 			"command -v %s >/dev/null 2>&1",
 		binary, pkg, pkg, binary,
 	)
-	if _, err := e.docker.Exec(ctx, target, []string{"sh", "-c", script}); err != nil {
-		return fmt.Errorf("installing %s (for %s) on %s: %w", pkg, binary, target, err)
+	if _, err := e.execRoot(ctx, target, []string{"sh", "-c", script}); err != nil {
+		return fmt.Errorf(
+			"%s is not available on %s and could not be installed (is the image minimal?): %w",
+			binary, target, err)
 	}
 	return nil
 }
@@ -286,24 +298,24 @@ func (e *Executor) mutateNetem(ctx context.Context, target string, mutate func(*
 // whatever is on the interface now.
 func (e *Executor) applyNetem(ctx context.Context, target string, netemArgs ...string) error {
 	if len(netemArgs) == 0 {
-		_, _ = e.docker.Exec(ctx, target, []string{"tc", "qdisc", "del", "dev", "eth0", "root"})
+		_, _ = e.execRoot(ctx, target, []string{"tc", "qdisc", "del", "dev", "eth0", "root"})
 		return nil
 	}
 
 	addCmd := append([]string{"tc", "qdisc", "add", "dev", "eth0", "root", "netem"}, netemArgs...)
-	if _, err := e.docker.Exec(ctx, target, addCmd); err == nil {
+	if _, err := e.execRoot(ctx, target, addCmd); err == nil {
 		return nil
 	}
 
 	changeCmd := append([]string{"tc", "qdisc", "change", "dev", "eth0", "root", "netem"}, netemArgs...)
-	if _, err := e.docker.Exec(ctx, target, changeCmd); err == nil {
+	if _, err := e.execRoot(ctx, target, changeCmd); err == nil {
 		return nil
 	}
 
 	// A non-netem qdisc (tbf, from a bandwidth action) is on the root and cannot
 	// be `change`d into netem. Replace it outright rather than failing.
-	_, _ = e.docker.Exec(ctx, target, []string{"tc", "qdisc", "del", "dev", "eth0", "root"})
-	if _, err := e.docker.Exec(ctx, target, addCmd); err != nil {
+	_, _ = e.execRoot(ctx, target, []string{"tc", "qdisc", "del", "dev", "eth0", "root"})
+	if _, err := e.execRoot(ctx, target, addCmd); err != nil {
 		return fmt.Errorf("applying tc netem: %w", err)
 	}
 	return nil
@@ -432,7 +444,7 @@ func (e *Executor) stress(ctx context.Context, target string, params map[string]
 
 	// Run in background so it doesn't block the event pipeline
 	cmd := strings.Join(args, " ") + " &"
-	if _, err := e.docker.Exec(ctx, target, []string{"sh", "-c", cmd}); err != nil {
+	if _, err := e.execRoot(ctx, target, []string{"sh", "-c", cmd}); err != nil {
 		return fmt.Errorf("running stress-ng: %w", err)
 	}
 	return nil
@@ -440,7 +452,7 @@ func (e *Executor) stress(ctx context.Context, target string, params map[string]
 
 func (e *Executor) dnsFail(ctx context.Context, target string) error {
 	// Save resolv.conf contents to /tmp (can't cp Docker bind-mounts), then break DNS
-	if _, err := e.docker.Exec(ctx, target, []string{"sh", "-c",
+	if _, err := e.execRoot(ctx, target, []string{"sh", "-c",
 		"cat /etc/resolv.conf > /tmp/resolv.conf.nodetester.bak 2>/dev/null; echo 'nameserver 127.0.0.1' > /etc/resolv.conf"}); err != nil {
 		return fmt.Errorf("breaking DNS: %w", err)
 	}
@@ -449,7 +461,7 @@ func (e *Executor) dnsFail(ctx context.Context, target string) error {
 
 func (e *Executor) dnsRestore(ctx context.Context, target string) error {
 	// Restore original resolv.conf contents from backup
-	if _, err := e.docker.Exec(ctx, target, []string{"sh", "-c",
+	if _, err := e.execRoot(ctx, target, []string{"sh", "-c",
 		"if [ -f /tmp/resolv.conf.nodetester.bak ]; then cat /tmp/resolv.conf.nodetester.bak > /etc/resolv.conf; fi"}); err != nil {
 		return fmt.Errorf("restoring DNS: %w", err)
 	}
@@ -478,12 +490,12 @@ func (e *Executor) bandwidth(ctx context.Context, target string, params map[stri
 	// bandwidth cap necessarily discards any netem impairment. Forget the netem
 	// state too, otherwise a later latency/loss action would silently "restore"
 	// impairments the user thinks they replaced.
-	_, _ = e.docker.Exec(ctx, target, []string{"tc", "qdisc", "del", "dev", "eth0", "root"})
+	_, _ = e.execRoot(ctx, target, []string{"tc", "qdisc", "del", "dev", "eth0", "root"})
 	e.mu.Lock()
 	delete(e.netem, target)
 	e.mu.Unlock()
 
-	_, err := e.docker.Exec(ctx, target, []string{
+	_, err := e.execRoot(ctx, target, []string{
 		"tc", "qdisc", "add", "dev", "eth0", "root", "tbf",
 		"rate", rate, "burst", burst, "latency", lat,
 	})
@@ -580,7 +592,9 @@ func (e *Executor) httpRequest(ctx context.Context, target string, params map[st
 		cmd += fmt.Sprintf(" %s 2>&1", shellQuote(url))
 	}
 
-	output, err := e.docker.Exec(ctx, runner, []string{"sh", "-c", cmd})
+	// As root: the fallback path may need to install curl, and the harness is
+	// privileged by design.
+	output, err := e.execRoot(ctx, runner, []string{"sh", "-c", cmd})
 	if err != nil {
 		return fmt.Errorf("http %s %s: %s", method, url, strings.TrimSpace(output))
 	}
@@ -680,7 +694,7 @@ func (e *Executor) heal(ctx context.Context, target string) error {
 
 	for _, node := range targets {
 		// Drop partition rules...
-		_, _ = e.docker.Exec(ctx, node, []string{"sh", "-c",
+		_, _ = e.execRoot(ctx, node, []string{"sh", "-c",
 			"iptables -F NODETESTER 2>/dev/null; iptables -D INPUT -j NODETESTER 2>/dev/null; iptables -D OUTPUT -j NODETESTER 2>/dev/null; iptables -X NODETESTER 2>/dev/null; true"})
 
 		// ...and every tc impairment. heal previously only undid iptables, so
@@ -688,7 +702,7 @@ func (e *Executor) heal(ctx context.Context, target string) error {
 		// life of the container: there was no way to express "recover" in a
 		// scenario, which rules out testing exactly the half of a chaos run
 		// people care most about.
-		_, _ = e.docker.Exec(ctx, node, []string{"sh", "-c",
+		_, _ = e.execRoot(ctx, node, []string{"sh", "-c",
 			"tc qdisc del dev eth0 root 2>/dev/null; true"})
 		e.mu.Lock()
 		delete(e.netem, node)
@@ -720,14 +734,14 @@ func (e *Executor) blockIP(ctx context.Context, node, ip string) error {
 			"iptables -C INPUT -j NODETESTER 2>/dev/null || iptables -A INPUT -j NODETESTER; " +
 			"iptables -C OUTPUT -j NODETESTER 2>/dev/null || iptables -A OUTPUT -j NODETESTER",
 	)
-	if _, err := e.docker.Exec(ctx, node, []string{"sh", "-c", setup}); err != nil {
+	if _, err := e.execRoot(ctx, node, []string{"sh", "-c", setup}); err != nil {
 		return fmt.Errorf("setting up iptables chain on %s: %w", node, err)
 	}
 
 	drop := fmt.Sprintf(
 		"iptables -A NODETESTER -s %s -j DROP; iptables -A NODETESTER -d %s -j DROP", ip, ip,
 	)
-	if _, err := e.docker.Exec(ctx, node, []string{"sh", "-c", drop}); err != nil {
+	if _, err := e.execRoot(ctx, node, []string{"sh", "-c", drop}); err != nil {
 		return fmt.Errorf("blocking %s on %s: %w", ip, node, err)
 	}
 

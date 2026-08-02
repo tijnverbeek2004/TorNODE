@@ -99,11 +99,17 @@ func (e *Engine) run(ctx context.Context, sc *types.Scenario, networkName string
 	}
 
 	e.reporter.PhaseStart("Pull image", imageName)
-	if err := e.docker.PullImage(ctx, imageName, io.Discard); err != nil {
-		e.reporter.PhaseError("Pull image", err)
-		return result, err
+	if e.docker.ImageExists(ctx, imageName) {
+		// Already local. Skipping matters for images that are built rather than
+		// pulled — the tornode preset uses one — and lets cached runs work offline.
+		e.reporter.PhaseDone("Pull image", imageName+" (local)")
+	} else {
+		if err := e.docker.PullImage(ctx, imageName, io.Discard); err != nil {
+			e.reporter.PhaseError("Pull image", err)
+			return result, err
+		}
+		e.reporter.PhaseDone("Pull image", imageName)
 	}
-	e.reporter.PhaseDone("Pull image", imageName)
 
 	e.reporter.PhaseStart("Create network", networkName)
 	if _, err := e.docker.CreateNetwork(ctx, networkName); err != nil {

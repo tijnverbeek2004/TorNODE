@@ -40,6 +40,16 @@ func (c *Client) Close() error {
 	return c.api.Close()
 }
 
+// ImageExists reports whether an image is already present locally.
+//
+// Needed because not every image comes from a registry: the tornode preset runs
+// an image you build yourself, and an unconditional pull fails outright on it.
+// Checking first also means a scenario using cached images works offline.
+func (c *Client) ImageExists(ctx context.Context, imageName string) bool {
+	_, _, err := c.api.ImageInspectWithRaw(ctx, imageName)
+	return err == nil
+}
+
 // PullImage pulls the specified image if not already present locally.
 // Output is written to the given writer (use io.Discard to suppress).
 func (c *Client) PullImage(ctx context.Context, imageName string, out io.Writer) error {
@@ -308,8 +318,19 @@ func (c *Client) ContainerStats(ctx context.Context, containerName string) (*nty
 // Exec runs a command inside a running container and returns the combined output.
 // This is used by chaos actions that need to run tools like `tc` inside containers.
 func (c *Client) Exec(ctx context.Context, containerName string, cmd []string) (string, error) {
+	return c.ExecAsUser(ctx, containerName, "", cmd)
+}
+
+// ExecAsUser runs a command as a specific user ("" means the image's default).
+//
+// Chaos actions need this to run as root: tc, iptables, and package installs all
+// require privileges, and a well-built node image runs its process unprivileged.
+// Without it, every network-chaos action fails against any image that does the
+// sensible thing and drops root — including tornode's own.
+func (c *Client) ExecAsUser(ctx context.Context, containerName, user string, cmd []string) (string, error) {
 	execCfg := container.ExecOptions{
 		Cmd:          cmd,
+		User:         user,
 		AttachStdout: true,
 		AttachStderr: true,
 	}

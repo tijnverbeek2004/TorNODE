@@ -16,10 +16,13 @@ RUN pip install --no-cache-dir --prefix=/install .
 
 FROM python:3.12-slim
 
-# curl is here for the HEALTHCHECK below and for poking the RPC from inside a
-# chaos scenario; nodetester's exec-based assertions rely on having *something*.
+# curl serves the HEALTHCHECK below and lets chaos scenarios poke the RPC from
+# inside the container. iproute2 (tc) and iptables are preinstalled so
+# nodetester's network-chaos actions work immediately: it can install them at
+# run time, but that costs a package fetch per container and fails outright on
+# a host with no network.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl \
+    && apt-get install -y --no-install-recommends curl iproute2 iptables \
     && rm -rf /var/lib/apt/lists/*
 
 COPY --from=build /install /usr/local
