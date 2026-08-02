@@ -11,14 +11,17 @@ import (
 	"github.com/tijnverbeek2004/nodetester/pkg/types"
 )
 
-// DefaultTorNodeImage is built from this repo rather than pulled from a registry:
+// DefaultTorNodeImage is published to GHCR by .github/workflows/publish-tornode-image.yml,
+// so `preset: tornode` needs no setup. GHCR is free and unlimited for public
+// repositories, which keeps this inside the project's zero-cost rule.
 //
-//	docker build -f docker/Dockerfile -t tornode:latest blockchain/
+// To run a locally modified node instead, build with this exact tag — the engine
+// skips the pull whenever the image is already present locally:
 //
-// The engine skips the pull when an image is already present locally, so a
-// locally built tag works without publishing anything. Keeping it unpublished is
-// also the zero-cost choice — no registry account, no hosting bill.
-const DefaultTorNodeImage = "tornode:latest"
+//	docker build -f docker/Dockerfile -t ghcr.io/tijnverbeek2004/tornode:latest blockchain/
+//
+// Or point a single scenario elsewhere with `nodes.image`.
+const DefaultTorNodeImage = "ghcr.io/tijnverbeek2004/tornode:latest"
 
 const (
 	tornodeRPCPort = 8545

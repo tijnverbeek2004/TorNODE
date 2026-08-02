@@ -135,6 +135,11 @@ func (e *Engine) run(ctx context.Context, sc *types.Scenario, networkName string
 	}
 	e.reporter.PhaseDone("Create network", networkName)
 
+	// Decide NET_ADMIN once, from what the scenario actually does. An explicit
+	// nodes.net_admin still wins; NeedsNetAdmin honours it.
+	netAdmin := sc.NeedsNetAdmin()
+	sc.Nodes.NetAdmin = &netAdmin
+
 	e.reporter.PhaseStart("Spin up nodes", fmt.Sprintf("0/%d", sc.Nodes.Count))
 	nodeNames := make([]string, sc.Nodes.Count)
 	for i := 1; i <= sc.Nodes.Count; i++ {

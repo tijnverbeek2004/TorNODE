@@ -71,7 +71,7 @@ only in tests.
     latency and loss, heals, and finishes with a real `eth_chainId` call. 6/6 assertions pass.
 14. (Later) custom binary injection pointed at a user's own client speaking tornode's RPC/gossip.
 
-### Still open
+### Product & safety — done
 
 15. **Done** — HTML report via `--html` (AUDIT §8): summary tiles, CPU/memory charts with chaos
     events marked on them, and a merged event/assertion timeline. Self-contained — no CDN, no
@@ -80,15 +80,30 @@ only in tests.
 17. **Done** — Bitcoin mines on a `block_time` loop. It previously froze at height 101 after
     setup, which made `block_time` dead config and any "block production under chaos" assertion
     measure nothing (AUDIT §3.10).
+18. **Done** — Per-container resource limits (`nodes.resources`) with a default process cap, and
+    `NET_ADMIN` granted only to scenarios that use a network-chaos action rather than to every
+    container unconditionally (AUDIT §4.6).
+19. **Done** — The tornode image is published to GHCR by CI, so `preset: tornode` needs no manual
+    build step. Free and unlimited for public repositories.
 
-### Genuinely still open
+### Still open
 
-18. Concurrent runs collide (AUDIT §3.12). Containers are named `node-1..N`, so two simultaneous
+20. **Bring your own node client.** The headline gap. An Ethereum *RPC* client can already drive a
+    tornode devnet, but a *node* client cannot join it: the gossip protocol is undocumented, so
+    `binary:` injection gives a user's executable nothing to implement against. Needs a
+    `PROTOCOL.md` (handshake, message envelope, block/tx JSON), a conformance scenario asserting
+    an injected binary reaches the same head under chaos, and a small reference client to prove
+    the spec is followable.
+21. Concurrent runs collide (AUDIT §3.12). Containers are named `node-1..N`, so two simultaneous
     runs clash on the names themselves, not merely the shared label. The real fix is per-run name
     prefixing, which changes how scenarios reference targets — worth doing deliberately rather
     than patching around.
-19. Custom binary injection pointed at a user's own client speaking tornode's RPC/gossip.
-20. Solana's account model (blockchain item 5 above).
+22. Solana's account model (blockchain item 5 above).
+23. Smaller leftovers: `devnet.WaitForBlocks` still rebuilds each preset from scratch, discarding
+    what `Setup` learned (AUDIT §4.3); scenarios have no `name`/`description`, so two reports are
+    indistinguishable; the TUI is fixed-width with no scrolling (`model.width` is captured and
+    unused); `Collector.WriteReport` and `StatsCollector.Latest()` have no callers; `cmd`, `ci`,
+    `ui`, `devnet`, `docker`, and `scenario` still have no tests.
 
 ## Hosting a public devnet for free
 
@@ -109,5 +124,7 @@ nodetester chaos scenarios → see how it holds up under stop/restart/latency/pa
 tornode devnet, kills validators, degrades links, and asserts the chain survives it — including a
 stock Ethereum JSON-RPC call against a node mid-chaos.
 
-What is left is polish rather than plumbing: persistence for tornode, the Solana account model,
-and the reporting/UX items above.
+One half of the loop is still missing, though. "Point *your* client at it" works today for an
+Ethereum RPC client — stock `web3.py` drives a devnet unmodified — but not for a client that wants
+to *join* the network as a peer, because the gossip protocol has no spec. That is item 20, and
+it is the last structural gap between what this repo does and what the first paragraph promises.

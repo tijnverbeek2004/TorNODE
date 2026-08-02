@@ -120,9 +120,32 @@ func (c *Client) CreateNode(ctx context.Context, name, networkName string, spec 
 		containerCfg.Cmd = []string{"sleep infinity"}
 	}
 
-	// NET_ADMIN is required for tc/netem latency injection.
-	hostCfg := &container.HostConfig{
-		CapAdd: []string{"NET_ADMIN"},
+	hostCfg := &container.HostConfig{}
+
+	// NET_ADMIN lets a process reconfigure the container's networking. It is
+	// required for tc/netem and iptables, so it used to be granted to every
+	// container unconditionally — including scenarios that only stop and start
+	// things. The engine now decides per scenario.
+	if spec.NetAdmin == nil || *spec.NetAdmin {
+		hostCfg.CapAdd = []string{"NET_ADMIN"}
+	}
+
+	memory, err := spec.Resources.MemoryBytes()
+	if err != nil {
+		return "", err
+	}
+	nanoCPUs, err := spec.Resources.NanoCPUs()
+	if err != nil {
+		return "", err
+	}
+	pids := spec.Resources.PidsLimit()
+
+	hostCfg.Resources = container.Resources{
+		Memory:   memory,
+		NanoCPUs: nanoCPUs,
+	}
+	if pids > 0 {
+		hostCfg.Resources.PidsLimit = &pids
 	}
 
 	networkCfg := &network.NetworkingConfig{

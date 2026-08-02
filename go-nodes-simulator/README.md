@@ -165,6 +165,45 @@ A `bandwidth` cap uses a different qdisc and therefore replaces any netem impair
 Chaos actions exec as root inside the container, so they work against images that run their
 process as an unprivileged user.
 
+## Resource limits
+
+A chaos tool is the program most likely to take down its own host: `count: 50` with an unbounded
+`stress` action was previously limited only by the machine.
+
+```yaml
+nodes:
+  image: alpine
+  count: 10
+  resources:
+    memory: 512m     # "512m", "1g", "1.5g". Unset = unlimited.
+    cpus: "0.5"      # fractional cores. Unset = unlimited.
+    pids: 256        # process cap. Defaults to 512; -1 disables.
+```
+
+Memory and CPU are **unlimited by default** — a real devnet image (geth, solana) legitimately
+needs a lot, and a surprise default would break working scenarios. The process cap is the one
+limit that defaults to on: no node needs hundreds of processes, and an unbounded process count is
+what turns a misconfigured `stress` into a fork bomb.
+
+Bad values are rejected when the scenario loads, not after the image has been pulled.
+
+## Capabilities
+
+`NET_ADMIN` lets a process reconfigure the container's networking. It is required for `tc` and
+`iptables`, so it is granted **only when the scenario actually uses a network-chaos action**
+(`latency`, `loss`, `corrupt`, `reorder`, `duplicate`, `bandwidth`, `partition`, `heal`,
+`dns-fail`). A plain stop/restart scenario runs without it.
+
+Override when you need it for something nodetester cannot see — an `exec` assertion that runs `tc`
+itself, say:
+
+```yaml
+nodes:
+  image: alpine
+  count: 3
+  net_admin: true
+```
+
 ## Assertions
 
 Check state or command output at a point in time. A failing assertion fails the run.
@@ -237,11 +276,14 @@ events:
 
 ### tornode
 
-The `tornode` preset runs an image you build from this repo rather than one pulled from a
-registry — nothing here costs money to host:
+The image is published to GHCR, so the preset needs no setup — `nodetester run` pulls it like any
+other. (GHCR is free and unlimited for public repos, so this stays zero-cost.)
+
+To run a locally modified node instead, build with the same tag; the engine skips the pull when
+the image is already present:
 
 ```bash
-docker build -f docker/Dockerfile -t tornode:latest ../blockchain
+docker build -f docker/Dockerfile -t ghcr.io/tijnverbeek2004/tornode:latest ../blockchain
 ```
 
 ```yaml

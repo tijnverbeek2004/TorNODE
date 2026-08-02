@@ -89,6 +89,10 @@ func validate(s *types.Scenario) error {
 		return fmt.Errorf("binary.path is required when binary is specified")
 	}
 
+	if err := s.Nodes.Resources.Validate(); err != nil {
+		return fmt.Errorf("nodes.resources: %w", err)
+	}
+
 	if s.Nodes.Count < 1 {
 		return fmt.Errorf("nodes.count must be at least 1")
 	}

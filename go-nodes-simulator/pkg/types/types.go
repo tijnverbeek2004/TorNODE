@@ -23,7 +23,36 @@ type NodeSpec struct {
 	Solana   *SolanaConfig     `yaml:"solana,omitempty"`   // settings for preset: solana
 	TorNode  *TorNodeConfig    `yaml:"tornode,omitempty"`  // settings for preset: tornode
 	Binary   *CustomBinary     `yaml:"binary,omitempty"`   // inject a custom P2P binary into containers
+
+	Resources *ResourceLimits `yaml:"resources,omitempty"` // per-container caps
+
+	// NetAdmin forces the NET_ADMIN capability on or off. Left unset, it is
+	// granted only when the scenario actually uses a network-chaos action.
+	NetAdmin *bool `yaml:"net_admin,omitempty"`
 }
+
+// ResourceLimits caps what a single container may consume.
+//
+// Worth having because a chaos tool is the one program most likely to take its
+// own host down: `count: 50` with an unbounded `stress` action was previously
+// limited only by the machine.
+type ResourceLimits struct {
+	// Memory is a Docker-style size: "512m", "1g", "1.5g". Empty means unlimited.
+	Memory string `yaml:"memory,omitempty"`
+	// CPUs is a fractional core count: "0.5", "2". Empty means unlimited.
+	CPUs string `yaml:"cpus,omitempty"`
+	// Pids caps the process count. Defaults to DefaultPidsLimit; -1 disables.
+	Pids int64 `yaml:"pids,omitempty"`
+}
+
+// DefaultPidsLimit applies when a scenario does not set one.
+//
+// This is the one limit that defaults to *on*. Memory and CPU caps are left
+// unlimited because a real devnet image (geth, solana) legitimately needs a lot
+// and a surprise default would break working scenarios — but no node needs
+// hundreds of processes, and an unbounded process count is what turns a
+// misconfigured `stress` into a fork bomb that outlives the run.
+const DefaultPidsLimit int64 = 512
 
 // TorNodeConfig holds settings for a TorNODE proof-of-authority devnet.
 type TorNodeConfig struct {
