@@ -52,10 +52,14 @@ nodetester run examples/basic-stop.yaml
 
 ```
 nodetester run <scenario.yaml> [flags]   Execute a chaos scenario
-  -r, --report <path>   JSON report output       (default report.json)
+  -r, --report <path>   JSON report output           (default report.json)
+      --html <path>     Also write a self-contained HTML report
       --ci              No TUI; structured stdout
       --keep            Leave containers up afterwards, for debugging
+      --timeout <dur>   Abort the run after this long (e.g. 5m)
 
+nodetester validate <scenario.yaml...>   Check scenarios without Docker
+nodetester logs [node...] [-n <lines>]   Show node logs from inside containers
 nodetester status                        Show nodetester containers
 nodetester cleanup [--network <name>]    Remove containers and the network
 ```
@@ -304,6 +308,22 @@ After execution, a JSON report is written with node states and event outcomes:
 `restart_count` counts restarts nodetester performed plus any triggered by a container's restart
 policy. (Docker's own counter only records the latter, which is why this used to read 0.)
 
+### HTML report
+
+`--html report.html` renders the same data as a page you can actually read: a pass/fail summary,
+CPU and memory over time with chaos events marked on the charts, and a single timeline that
+interleaves events and assertions so "we stopped node-2, and *then* that assertion failed" is
+visible rather than inferred.
+
+```bash
+nodetester run examples/tornode-devnet.yaml --ci --html report.html
+```
+
+The file is entirely self-contained — no CDN, no web fonts, no charting library — so it opens from
+a `file://` URL on a machine with no network. Series colours come from a palette validated for
+colour-vision separation in both light and dark mode, and every series is identified by a legend
+entry, a direct label, and a table row rather than by colour alone.
+
 ## Project Structure
 
 ```
@@ -325,6 +345,22 @@ policy. (Docker's own counter only records the latter, which is why this used to
 scenario. That split exists because they were previously a copy-paste fork that had drifted into
 disagreeing about the exit code.
 ```
+
+## Debugging a failed run
+
+Containers are removed when a run ends, including on Ctrl-C. To keep them for inspection:
+
+```bash
+nodetester run scenario.yaml --keep
+```
+
+```bash
+nodetester logs node-1
+```
+
+Presets start their node process in the background and write to a log file inside the container
+(`/tmp/tornode.log`, `/data/geth.log`, `/data/simd.log`, …); `logs` finds whichever exists.
+Clean up afterwards with `nodetester cleanup`.
 
 ## License
 

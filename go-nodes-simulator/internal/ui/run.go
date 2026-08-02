@@ -19,7 +19,7 @@ import (
 )
 
 // Run starts the TUI and executes the scenario with live visual feedback.
-func Run(scenarioPath string, scenario *types.Scenario, reportPath string, keep bool) error {
+func Run(scenarioPath string, scenario *types.Scenario, opts engine.Options) error {
 	ch := make(chan tea.Msg, 100)
 	rep := &reporter{ch: ch}
 
@@ -42,10 +42,7 @@ func Run(scenarioPath string, scenario *types.Scenario, reportPath string, keep 
 		// so nothing can still be writing to ch at this point — that ordering
 		// was previously unguarded and could panic on a closed channel.
 		defer rep.close()
-		runErr = engine.New(dc, rep, engine.Options{
-			ReportPath:     reportPath,
-			KeepContainers: keep,
-		}).Run(ctx, scenario)
+		runErr = engine.New(dc, rep, opts).Run(ctx, scenario)
 	}()
 
 	program := tea.NewProgram(newModel(scenarioPath, scenario, ch))
@@ -146,6 +143,7 @@ func (r *reporter) Finished(result engine.Result) {
 		assertions: result.Assertions,
 		stats:      result.Stats,
 		reportPath: result.ReportPath,
+		htmlPath:   result.HTMLPath,
 		err:        result.Err,
 	})
 }

@@ -21,7 +21,7 @@ import (
 var ErrAssertionsFailed = engine.ErrAssertionsFailed
 
 // Run executes the scenario in CI mode.
-func Run(scenarioPath string, sc *types.Scenario, reportPath string, keep bool) error {
+func Run(scenarioPath string, sc *types.Scenario, opts engine.Options) error {
 	// SIGTERM as well as SIGINT: CI runners terminate jobs with SIGTERM, and a
 	// run that only handled Ctrl-C would leave containers behind on every
 	// cancelled build.
@@ -35,10 +35,7 @@ func Run(scenarioPath string, sc *types.Scenario, reportPath string, keep bool) 
 	defer dc.Close()
 
 	rep := &reporter{}
-	err = engine.New(dc, rep, engine.Options{
-		ReportPath:     reportPath,
-		KeepContainers: keep,
-	}).Run(ctx, sc)
+	err = engine.New(dc, rep, opts).Run(ctx, sc)
 
 	rep.printResults()
 	return err
@@ -154,6 +151,9 @@ func (r *reporter) printResults() {
 
 	if res.ReportPath != "" {
 		fmt.Printf("\nReport: %s\n", res.ReportPath)
+	}
+	if res.HTMLPath != "" {
+		fmt.Printf("HTML:   %s\n", res.HTMLPath)
 	}
 }
 

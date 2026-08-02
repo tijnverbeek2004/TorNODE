@@ -59,6 +59,7 @@ type Result struct {
 	Assertions []types.AssertionResult
 	Stats      []types.StatsSnapshot
 	ReportPath string
+	HTMLPath   string
 	Err        error
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/tijnverbeek2004/nodetester/internal/devnet"
 	"github.com/tijnverbeek2004/nodetester/internal/docker"
 	"github.com/tijnverbeek2004/nodetester/internal/metrics"
+	"github.com/tijnverbeek2004/nodetester/internal/report"
 	"github.com/tijnverbeek2004/nodetester/pkg/types"
 )
 
@@ -40,6 +41,14 @@ type Options struct {
 	// KeepContainers leaves containers and the network in place after the run
 	// so a failure can be inspected.
 	KeepContainers bool
+	// HTMLPath, when set, also writes a self-contained HTML report.
+	HTMLPath string
+	// ScenarioName labels the report. Usually the scenario file's name.
+	ScenarioName string
+	// Timeout aborts the run if it exceeds this duration. Zero means no limit.
+	// Without it, a devnet that never reaches a healthy state — or a chaos action
+	// wedged on an unresponsive container — hangs a CI job indefinitely.
+	Timeout time.Duration
 }
 
 // Engine runs one scenario.
@@ -62,6 +71,12 @@ func New(dc docker.API, reporter Reporter, opts Options) *Engine {
 // It always calls Finished exactly once. The returned error mirrors
 // Result.Err, so callers can either watch the reporter or the return value.
 func (e *Engine) Run(ctx context.Context, sc *types.Scenario) error {
+	if e.opts.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, e.opts.Timeout)
+		defer cancel()
+	}
+
 	networkName := DefaultNetworkName
 	if sc.Nodes.Network != "" {
 		networkName = sc.Nodes.Network
@@ -88,6 +103,7 @@ func (e *Engine) Run(ctx context.Context, sc *types.Scenario) error {
 
 func (e *Engine) run(ctx context.Context, sc *types.Scenario, networkName string) (Result, error) {
 	var result Result
+	started := time.Now()
 
 	// Clear leftovers from a previous run before starting.
 	e.cleanup(ctx, networkName)
@@ -215,6 +231,28 @@ func (e *Engine) run(ctx context.Context, sc *types.Scenario, networkName string
 		Assertions: collector.Assertions(),
 		Stats:      stats.History(),
 		ReportPath: absReport,
+	}
+
+	if e.opts.HTMLPath != "" {
+		absHTML, _ := filepath.Abs(e.opts.HTMLPath)
+		name := e.opts.ScenarioName
+		if name == "" {
+			name = "scenario"
+		}
+		htmlErr := report.Write(absHTML, report.Data{
+			ScenarioName: name,
+			GeneratedAt:  time.Now(),
+			Duration:     time.Since(started),
+			Nodes:        result.Nodes,
+			Events:       result.Events,
+			Assertions:   result.Assertions,
+			Stats:        result.Stats,
+		})
+		if htmlErr != nil {
+			// A report-rendering problem must not mask the scenario's own result.
+			return result, htmlErr
+		}
+		result.HTMLPath = absHTML
 	}
 
 	if !result.AssertionsPassed() {

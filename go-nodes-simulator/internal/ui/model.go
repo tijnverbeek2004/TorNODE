@@ -62,6 +62,7 @@ type model struct {
 	assertions []types.AssertionResult
 	stats      []types.StatsSnapshot
 	reportPath string
+	htmlPath   string
 
 	// State
 	err      error
@@ -210,6 +211,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.assertions = msg.assertions
 		m.stats = msg.stats
 		m.reportPath = msg.reportPath
+		m.htmlPath = msg.htmlPath
 		m.err = msg.err
 		return m, tea.Quit
 
@@ -470,6 +472,10 @@ func (m model) renderReport() string {
 
 	if m.reportPath != "" {
 		b.WriteString(savedStyle.Render(fmt.Sprintf("  Report saved to %s", m.reportPath)))
+		b.WriteString("\n")
+	}
+	if m.htmlPath != "" {
+		b.WriteString(savedStyle.Render(fmt.Sprintf("  HTML report   %s", m.htmlPath)))
 		b.WriteString("\n")
 	}
 

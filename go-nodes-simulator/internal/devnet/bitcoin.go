@@ -174,6 +174,29 @@ func (b *BtcDevnet) generateBlocks(ctx context.Context) error {
 		return fmt.Errorf("generating blocks: %w", err)
 	}
 
+	return b.startMiner(ctx, first, addr)
+}
+
+// startMiner runs a background loop that mines one block every block_time.
+//
+// regtest never mines on its own. Without this the chain froze at height 101
+// for the rest of the scenario, so `block_time` was dead config and any
+// assertion about "block production under chaos" was measuring nothing. Stopping
+// the miner node now genuinely halts the chain, which is the interesting
+// behaviour to test against.
+func (b *BtcDevnet) startMiner(ctx context.Context, node, addr string) error {
+	loop := fmt.Sprintf(
+		"while true; do "+
+			"bitcoin-cli -regtest -rpcuser=nodetester -rpcpassword=nodetester "+
+			"generatetoaddress 1 %s >/dev/null 2>&1; "+
+			"sleep %d; "+
+			"done > /tmp/miner.log 2>&1 &",
+		addr, b.config.BlockTime,
+	)
+	if _, err := b.docker.Exec(ctx, node, []string{"sh", "-c", loop}); err != nil {
+		return fmt.Errorf("starting miner on %s: %w", node, err)
+	}
+	b.emit(fmt.Sprintf("mining one block every %ds on %s", b.config.BlockTime, node))
 	return nil
 }
 

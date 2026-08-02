@@ -55,5 +55,6 @@ type scenarioDoneMsg struct {
 	assertions []types.AssertionResult
 	stats      []types.StatsSnapshot
 	reportPath string
+	htmlPath   string
 	err        error
 }
