@@ -22,6 +22,7 @@ from tornode.core.crypto import address_from_private_key
 from tornode.core.mempool import Mempool
 from tornode.core.transaction import InvalidTransaction, Transaction
 from tornode.network.p2p import MSG_BLOCK, MSG_TX, GossipNetwork
+from tornode.storage import BlockStore
 
 __all__ = ["Node"]
 
@@ -42,6 +43,7 @@ class Node:
         validator_key: bytes | None = None,
         chain_id: int = 0,
         clique_extradata: bool = False,
+        store: BlockStore | None = None,
     ) -> None:
         self.node_id = node_id
         self.chain = chain
@@ -51,6 +53,8 @@ class Node:
         # Mimic Clique's 65-byte extraData seal. Off by default because stock
         # web3.py rejects it; see rpc.eth_compat._block_to_rpc.
         self.clique_extradata = clique_extradata
+        # Optional on-disk store. None keeps the node entirely in memory.
+        self.store = store
         self.mempool = Mempool()
         self.validator_key = validator_key
         self.address = address_from_private_key(validator_key) if validator_key else None
@@ -155,6 +159,7 @@ class Node:
                 return
 
             self._last_proposed_slot = slot
+            self._persist(block)
             self.mempool.remove_included(block.transactions)
             self.mempool.drop_stale(self.chain)
 
@@ -172,6 +177,20 @@ class Node:
         delay = self.consensus.slot_start(next_slot) - now
         # Guard against a zero/negative delay busy-looping if the clock jumps.
         await asyncio.sleep(max(delay, 0.05))
+
+    def _persist(self, block: Block) -> None:
+        """Write an accepted block to disk, if this node has a store.
+
+        A storage failure must not take the node down: it is still a correct
+        participant with its state in memory, and crashing here would turn a
+        full disk into a consensus outage.
+        """
+        if self.store is None:
+            return
+        try:
+            self.store.append(block)
+        except Exception:
+            log.exception("could not persist block %d", block.header.index)
 
     # --- inbound gossip ------------------------------------------------------
 
@@ -191,6 +210,7 @@ class Node:
             except InvalidBlock as exc:
                 log.debug("rejecting block %d: %s", block.header.index, exc)
                 return
+            self._persist(block)
             self.mempool.remove_included(block.transactions)
             self.mempool.drop_stale(self.chain)
 

@@ -17,14 +17,17 @@ import contextlib
 import logging
 import signal
 import sys
+from pathlib import Path
 
 import uvicorn
 
 from tornode.consensus.poa import ProofOfAuthority
+from tornode.core.chainstate import InvalidBlock
 from tornode.core.genesis import DEFAULT_CHAIN_ID, GenesisConfig, dev_validator_key
 from tornode.network.node import Node
 from tornode.network.p2p import GossipNetwork
 from tornode.rpc.server import create_app
+from tornode.storage import BlockStore, StorageError
 
 log = logging.getLogger("tornode")
 
@@ -42,6 +45,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         help="Peer address to dial on startup (repeatable), e.g. node-1:26656",
+    )
+    parser.add_argument(
+        "--data-dir",
+        help=(
+            "Directory for on-disk chain storage. Without it the node keeps "
+            "everything in memory and re-syncs from peers after a restart."
+        ),
     )
 
     keys = parser.add_argument_group("validator set")
@@ -122,10 +132,53 @@ def _resolve_config(args: argparse.Namespace) -> tuple[GenesisConfig, bytes | No
     return genesis, key
 
 
+def _open_store(args: argparse.Namespace, chain) -> BlockStore | None:
+    """Open the on-disk store, if requested, and replay it into ``chain``.
+
+    Replayed blocks are re-validated rather than trusted. They were written by
+    this node, so in the normal case the check passes — but a truncated write or
+    a hand-edited file would otherwise put the node on a chain nobody else
+    shares, and a node that fails loudly at startup beats one that quietly never
+    agrees with its peers.
+    """
+    if not args.data_dir:
+        return None
+
+    try:
+        store = BlockStore(Path(args.data_dir) / "chain.sqlite")
+    except StorageError as exc:
+        raise SystemExit(str(exc)) from exc
+
+    try:
+        store.bind_genesis(chain.blocks[0].hash())
+    except StorageError as exc:
+        store.close()
+        raise SystemExit(str(exc)) from exc
+
+    replayed = 0
+    for block in store.load_all():
+        try:
+            chain.apply_block(block)
+        except InvalidBlock as exc:
+            log.error(
+                "stored block %d is not valid (%s) — resuming from height %d and "
+                "re-syncing the rest from peers",
+                block.header.index, exc, chain.height,
+            )
+            break
+        replayed += 1
+
+    if replayed:
+        log.info("replayed %d block(s) from %s, at height %d",
+                 replayed, args.data_dir, chain.height)
+    return store
+
+
 async def run_node(args: argparse.Namespace) -> None:
     genesis, validator_key = _resolve_config(args)
 
     chain = genesis.build_state()
+    store = _open_store(args, chain)
     consensus = ProofOfAuthority(
         validators=genesis.validators,
         block_time_secs=genesis.block_time,
@@ -145,6 +198,7 @@ async def run_node(args: argparse.Namespace) -> None:
         validator_key=validator_key,
         chain_id=genesis.chain_id,
         clique_extradata=args.clique_extradata,
+        store=store,
     )
 
     rpc_host, _, rpc_port = args.rpc.rpartition(":")
@@ -188,6 +242,8 @@ async def run_node(args: argparse.Namespace) -> None:
         with contextlib.suppress(asyncio.CancelledError):
             await rpc_task
         await node.stop()
+        if store is not None:
+            store.close()
 
 
 def main() -> None:

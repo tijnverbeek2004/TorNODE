@@ -22,8 +22,11 @@
 6. **Done** — Multi-node local run: 3–4 validators via Docker or plain processes; blocks propagate
    and every node converges on one head. Covered by `tests/test_network.py` and a CI smoke test
    that stands up a real 3-container devnet.
-7. **Not started** — Persistence: swap in-memory state for a simple on-disk store (sqlite) so nodes
-   survive restarts from disk rather than re-syncing from peers.
+7. **Done** — Persistence: opt-in sqlite store behind `--data-dir` (stdlib, no new dependency).
+   Replayed blocks are re-validated rather than trusted, and a data directory is bound to its
+   chain's genesis hash so pointing a node at the wrong one fails loudly instead of producing a
+   node that silently rejects every block it receives. Verified by restarting a single-node
+   container with no peers available to sync from.
 
 ## go-nodes-simulator/ (nodetester, Go)
 
@@ -70,11 +73,22 @@ only in tests.
 
 ### Still open
 
-15. No HTML report yet (AUDIT §8) — the JSON report already carries everything it needs.
-16. `nodetester validate`, `logs`, and a global `--timeout` (AUDIT §7). `--keep` is done.
-17. Bitcoin's `block_time` is still dead config and the preset never mines after setup
-    (AUDIT §3.10).
-18. Concurrent runs still collide on a global `nodetester` label (AUDIT §3.12).
+15. **Done** — HTML report via `--html` (AUDIT §8): summary tiles, CPU/memory charts with chaos
+    events marked on them, and a merged event/assertion timeline. Self-contained — no CDN, no
+    fonts, no charting library — so it opens from `file://` with no network.
+16. **Done** — `nodetester validate`, `nodetester logs`, `--timeout`, `--keep` (AUDIT §7).
+17. **Done** — Bitcoin mines on a `block_time` loop. It previously froze at height 101 after
+    setup, which made `block_time` dead config and any "block production under chaos" assertion
+    measure nothing (AUDIT §3.10).
+
+### Genuinely still open
+
+18. Concurrent runs collide (AUDIT §3.12). Containers are named `node-1..N`, so two simultaneous
+    runs clash on the names themselves, not merely the shared label. The real fix is per-run name
+    prefixing, which changes how scenarios reference targets — worth doing deliberately rather
+    than patching around.
+19. Custom binary injection pointed at a user's own client speaking tornode's RPC/gossip.
+20. Solana's account model (blockchain item 5 above).
 
 ## Hosting a public devnet for free
 

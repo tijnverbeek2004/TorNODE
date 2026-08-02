@@ -30,6 +30,14 @@ COPY --from=build /install /usr/local
 # Run unprivileged. Nothing here needs root, and a chaos harness that execs into
 # containers should not be handing out a root shell by default.
 RUN useradd --create-home --uid 10001 tornode
+
+# Create /data owned by the node user *before* dropping to it. A Docker named
+# volume inherits the ownership of the image directory it covers, so without
+# this a `-v tordata:/data` mount arrives root-owned and the unprivileged node
+# cannot open its database.
+RUN mkdir -p /data && chown tornode:tornode /data
+VOLUME /data
+
 USER tornode
 WORKDIR /home/tornode
 

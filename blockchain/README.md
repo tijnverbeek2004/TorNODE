@@ -122,6 +122,8 @@ tornode-node --node-id NAME [options]
   --genesis PATH             Use a genesis JSON file instead
   --validator-key HEX        32-byte key, with --genesis
 
+  --data-dir PATH            On-disk chain storage (omit = in-memory)
+
   --chain-id N               Chain id                  (default 7777)
   --block-time SECS          Seconds per slot          (default 2.0)
   --clique-extradata         Put the seal in extraData, like real Clique
@@ -133,6 +135,32 @@ containers start independently — no shared volume, no coordinator, no key cere
 makes a devnet one command per container. The keys are obviously not secret; these chains hold
 nothing.
 
+## Persistence
+
+By default a node keeps everything in memory and re-syncs from peers after a restart. That is fine
+on a multi-node devnet and useless when you want to test a node coming back with its state intact —
+or restart the last node standing, where there is nobody left to sync from.
+
+```bash
+tornode-node --node-id node-0 --dev-validators 1 --node-index 0 --data-dir ./data
+```
+
+Blocks go to one sqlite file (standard library — no new dependency, no server). On startup the node
+replays them and **re-validates each one** rather than trusting the file: a truncated write would
+otherwise put the node on a chain nobody else shares, and failing loudly at startup beats never
+agreeing with your peers.
+
+The directory is bound to its chain's genesis hash, so pointing a node at another network's data is
+refused with an explanation instead of producing a node that silently rejects every block it
+receives.
+
+In Docker, mount a volume at `/data` — the image pre-creates it owned by the node user, so a named
+volume is writable despite the container running unprivileged:
+
+```bash
+docker run -d -v tordata:/data tornode:latest --node-id node-0 --dev-validators 1 --node-index 0 --data-dir /data
+```
+
 ## Layout
 
 ```
@@ -141,6 +169,7 @@ tornode/
   consensus/   Proof-of-Authority proposal/validation/fork-choice
   network/     Gossip P2P layer, Node process + block production loop
   rpc/         JSON-RPC plumbing, FastAPI server, eth/sol shims
+  storage.py   Optional sqlite block store
   cli.py       `tornode-node` entrypoint
 examples/
   web3_demo.py End-to-end proof: 3 node processes driven by stock web3.py
@@ -148,11 +177,10 @@ examples/
 
 ## Status
 
-Working: ROADMAP items 1–4 and 6. Partial: item 5 (Solana, see above). Not started: item 7
-(persistence — state is in-memory, so a restarted node re-syncs from peers rather than from disk).
+Working: ROADMAP items 1–4, 6, and 7. Partial: item 5 (Solana, see above).
 
-138 tests cover crypto, transaction encoding, state transitions, consensus rotation and liveness,
-the RPC surface, and real multi-node gossip over sockets.
+147 tests cover crypto, transaction encoding, state transitions, consensus rotation and liveness,
+the RPC surface, on-disk persistence, and real multi-node gossip over sockets.
 
 ## Dev setup
 
