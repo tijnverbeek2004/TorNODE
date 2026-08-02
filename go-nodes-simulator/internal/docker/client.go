@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/container"
@@ -337,7 +338,14 @@ func (c *Client) Exec(ctx context.Context, containerName string, cmd []string) (
 		return outBuf.String(), fmt.Errorf("inspecting exec in %s: %w", containerName, err)
 	}
 	if inspect.ExitCode != 0 {
-		return "", fmt.Errorf("exec in %s exited with code %d: %s", containerName, inspect.ExitCode, errBuf.String())
+		// Return the output *along with* the error. Discarding it made
+		// `expect: failure` combined with `contains:` unsatisfiable — the
+		// assertion checker got an empty string to search, so asking "what did
+		// the failing command print?" could never pass, which is precisely the
+		// interesting question during a chaos run.
+		combined := outBuf.String() + errBuf.String()
+		return combined, fmt.Errorf("exec in %s exited with code %d: %s",
+			containerName, inspect.ExitCode, strings.TrimSpace(errBuf.String()))
 	}
 
 	return outBuf.String(), nil

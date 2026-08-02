@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -8,6 +9,9 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+
+	"github.com/tijnverbeek2004/nodetester/internal/devnet"
+	"github.com/tijnverbeek2004/nodetester/internal/engine"
 	"github.com/tijnverbeek2004/nodetester/pkg/types"
 )
 
@@ -71,9 +75,11 @@ func newModel(scenarioPath string, scenario *types.Scenario, ch <-chan tea.Msg) 
 	s.Spinner = spinner.Dot
 	s.Style = lipgloss.NewStyle().Foreground(purple)
 
+	// Ask the preset registry rather than hardcoding one preset's image, so a
+	// newly added preset shows the right thing in the header for free.
 	image := scenario.Nodes.Image
-	if image == "" && scenario.Nodes.Preset == "ethereum" {
-		image = "ethereum/client-go:v1.13.15"
+	if image == "" {
+		image = devnet.DefaultImageForPreset(scenario.Nodes.Preset)
 	}
 
 	return model{
@@ -319,15 +325,19 @@ func (m model) View() string {
 		}
 	}
 
-	// Final report
-	if m.done && m.err == nil {
-		b.WriteString(m.renderReport())
-	}
-
-	if m.done && m.err != nil {
-		b.WriteString("\n")
-		b.WriteString(errorStyle.Render("  Error: " + m.err.Error()))
-		b.WriteString("\n")
+	// Final report. Failing assertions are a *result*, not an infrastructure
+	// error — the run completed and the report is the interesting part, so it
+	// still renders. Only genuine failures (no Docker, image pull failed) replace
+	// it with an error line.
+	if m.done {
+		assertionsFailed := errors.Is(m.err, engine.ErrAssertionsFailed)
+		if m.err == nil || assertionsFailed {
+			b.WriteString(m.renderReport())
+		} else {
+			b.WriteString("\n")
+			b.WriteString(errorStyle.Render("  Error: " + m.err.Error()))
+			b.WriteString("\n")
+		}
 	}
 
 	b.WriteString("\n")
@@ -349,24 +359,24 @@ func (m model) renderReport() string {
 		// Header
 		b.WriteString(fmt.Sprintf("  %s%s%s%s\n",
 			cellHeaderStyle.Render("NAME"),
-			cellHeaderStyle.Copy().Width(16).Render("CONTAINER"),
-			cellHeaderStyle.Copy().Width(12).Render("STATE"),
+			cellHeaderStyle.Width(16).Render("CONTAINER"),
+			cellHeaderStyle.Width(12).Render("STATE"),
 			cellHeaderStyle.Render("RESTARTS"),
 		))
 		b.WriteString("  " + lipgloss.NewStyle().Foreground(darkGray).Render(strings.Repeat("─", 52)) + "\n")
 
 		for _, n := range m.nodes {
 			name := cellStyle.Render(fmt.Sprintf("%-12s", n.Name))
-			cid := cellDimStyle.Copy().Width(16).Render(n.ContainerID)
+			cid := cellDimStyle.Width(16).Render(n.ContainerID)
 
 			var state string
 			switch n.State {
 			case "running":
-				state = stateRunning.Copy().Width(12).Render(n.State)
+				state = stateRunning.Width(12).Render(n.State)
 			case "exited":
-				state = stateExited.Copy().Width(12).Render(n.State)
+				state = stateExited.Width(12).Render(n.State)
 			default:
-				state = stateOther.Copy().Width(12).Render(n.State)
+				state = stateOther.Width(12).Render(n.State)
 			}
 
 			restarts := cellDimStyle.Render(fmt.Sprintf("%d", n.RestartCount))
@@ -380,22 +390,22 @@ func (m model) renderReport() string {
 		b.WriteString("\n")
 
 		b.WriteString(fmt.Sprintf("  %s%s%s%s\n",
-			cellHeaderStyle.Copy().Width(12).Render("ACTION"),
-			cellHeaderStyle.Copy().Width(20).Render("TARGET"),
-			cellHeaderStyle.Copy().Width(10).Render("RESULT"),
+			cellHeaderStyle.Width(12).Render("ACTION"),
+			cellHeaderStyle.Width(20).Render("TARGET"),
+			cellHeaderStyle.Width(10).Render("RESULT"),
 			cellHeaderStyle.Render("ERROR"),
 		))
 		b.WriteString("  " + lipgloss.NewStyle().Foreground(darkGray).Render(strings.Repeat("─", 52)) + "\n")
 
 		for _, e := range m.records {
-			action := colActionStyle.Copy().Width(12).Render(e.Action)
-			target := colTargetStyle.Copy().Width(20).Render(e.Target)
+			action := colActionStyle.Width(12).Render(e.Action)
+			target := colTargetStyle.Width(20).Render(e.Target)
 
 			var result string
 			if e.Success {
-				result = colStatusDone.Copy().Width(10).Render("✓")
+				result = colStatusDone.Width(10).Render("✓")
 			} else {
-				result = colStatusFail.Copy().Width(10).Render("✗")
+				result = colStatusFail.Width(10).Render("✗")
 			}
 
 			errMsg := ""
@@ -413,24 +423,24 @@ func (m model) renderReport() string {
 		b.WriteString("\n")
 
 		b.WriteString(fmt.Sprintf("  %s%s%s%s\n",
-			cellHeaderStyle.Copy().Width(14).Render("TYPE"),
-			cellHeaderStyle.Copy().Width(20).Render("TARGET"),
-			cellHeaderStyle.Copy().Width(10).Render("RESULT"),
+			cellHeaderStyle.Width(14).Render("TYPE"),
+			cellHeaderStyle.Width(20).Render("TARGET"),
+			cellHeaderStyle.Width(10).Render("RESULT"),
 			cellHeaderStyle.Render("MESSAGE"),
 		))
 		b.WriteString("  " + lipgloss.NewStyle().Foreground(darkGray).Render(strings.Repeat("─", 52)) + "\n")
 
 		passed, total := 0, len(m.assertions)
 		for _, a := range m.assertions {
-			aType := colActionStyle.Copy().Width(14).Render(a.Type)
-			target := colTargetStyle.Copy().Width(20).Render(a.Target)
+			aType := colActionStyle.Width(14).Render(a.Type)
+			target := colTargetStyle.Width(20).Render(a.Target)
 
 			var result string
 			if a.Success {
-				result = colStatusDone.Copy().Width(10).Render("✓ pass")
+				result = colStatusDone.Width(10).Render("✓ pass")
 				passed++
 			} else {
-				result = colStatusFail.Copy().Width(10).Render("✗ fail")
+				result = colStatusFail.Width(10).Render("✗ fail")
 			}
 
 			msg := ""

@@ -25,7 +25,7 @@ func DefaultImageForPreset(preset string) string {
 }
 
 // SetupPreset runs the preset-specific setup after containers are created.
-func SetupPreset(ctx context.Context, sc *types.Scenario, dc *docker.Client, networkName string, nodeNames []string, statusFn func(string)) error {
+func SetupPreset(ctx context.Context, sc *types.Scenario, dc docker.API, networkName string, nodeNames []string, statusFn func(string)) error {
 	switch sc.Nodes.Preset {
 	case "ethereum":
 		eth := NewEthDevnet(dc, networkName, *sc.Nodes.Ethereum)
@@ -45,7 +45,7 @@ func SetupPreset(ctx context.Context, sc *types.Scenario, dc *docker.Client, net
 }
 
 // WaitForBlocks waits for the preset-specific chain to produce blocks.
-func WaitForBlocks(ctx context.Context, preset string, dc *docker.Client, networkName string, nodeNames []string, sc *types.Scenario) error {
+func WaitForBlocks(ctx context.Context, preset string, dc docker.API, networkName string, nodeNames []string, sc *types.Scenario) error {
 	switch preset {
 	case "ethereum":
 		eth := NewEthDevnet(dc, networkName, *sc.Nodes.Ethereum)

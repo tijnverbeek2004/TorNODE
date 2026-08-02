@@ -20,7 +20,7 @@ type ethNode struct {
 
 // EthDevnet orchestrates a Clique PoA Ethereum devnet on real geth containers.
 type EthDevnet struct {
-	docker      *docker.Client
+	docker      docker.API
 	networkName string
 	config      types.EthereumConfig
 	nodes       []ethNode
@@ -28,7 +28,7 @@ type EthDevnet struct {
 }
 
 // NewEthDevnet creates a devnet manager. Call Setup() to initialize the network.
-func NewEthDevnet(dc *docker.Client, networkName string, cfg types.EthereumConfig) *EthDevnet {
+func NewEthDevnet(dc docker.API, networkName string, cfg types.EthereumConfig) *EthDevnet {
 	if cfg.ChainID == 0 {
 		cfg.ChainID = 1337
 	}

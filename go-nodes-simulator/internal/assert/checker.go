@@ -13,12 +13,12 @@ import (
 
 // Checker evaluates assertions against running containers.
 type Checker struct {
-	docker      *docker.Client
+	docker      docker.API
 	networkName string
 }
 
 // NewChecker creates an assertion checker.
-func NewChecker(d *docker.Client, networkName string) *Checker {
+func NewChecker(d docker.API, networkName string) *Checker {
 	return &Checker{docker: d, networkName: networkName}
 }
 

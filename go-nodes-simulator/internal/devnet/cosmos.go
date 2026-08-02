@@ -14,14 +14,14 @@ const DefaultCosmosImage = "ghcr.io/cosmos/simapp:latest"
 
 // CosmosDevnet orchestrates a Cosmos SDK localnet using simd (simapp).
 type CosmosDevnet struct {
-	docker      *docker.Client
+	docker      docker.API
 	networkName string
 	config      types.CosmosConfig
 	nodes       []string
 	status      func(string)
 }
 
-func NewCosmosDevnet(dc *docker.Client, networkName string, cfg types.CosmosConfig) *CosmosDevnet {
+func NewCosmosDevnet(dc docker.API, networkName string, cfg types.CosmosConfig) *CosmosDevnet {
 	if cfg.ChainID == "" {
 		cfg.ChainID = "nodetester-1"
 	}

@@ -7,9 +7,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/tijnverbeek2004/nodetester/internal/docker"
+	"github.com/tijnverbeek2004/nodetester/internal/engine"
 )
 
+var cleanupNetwork string
+
 func init() {
+	cleanupCmd.Flags().StringVar(&cleanupNetwork, "network", engine.DefaultNetworkName,
+		"network to remove (match your scenario's nodes.network if it sets one)")
 	rootCmd.AddCommand(cleanupCmd)
 }
 
@@ -28,27 +33,20 @@ func runCleanup(cmd *cobra.Command, args []string) error {
 	}
 	defer dc.Close()
 
-	// Remove all nodetester-labeled containers.
 	nodes, err := dc.ListNodes(ctx)
 	if err != nil {
 		return err
 	}
-
 	if len(nodes) == 0 {
 		fmt.Println("No nodetester containers to clean up.")
 	}
-
 	for _, n := range nodes {
 		fmt.Printf("[cleanup] removing container %s\n", n.Name)
-		if err := dc.RemoveNode(ctx, n.Name); err != nil {
-			fmt.Printf("[cleanup] WARNING: failed to remove %s: %v\n", n.Name, err)
-		}
 	}
 
-	// Remove the network.
-	fmt.Println("[cleanup] removing network nodetester-net")
-	if err := dc.RemoveNetwork(ctx, "nodetester-net"); err != nil {
-		fmt.Printf("[cleanup] WARNING: failed to remove network: %v\n", err)
+	fmt.Printf("[cleanup] removing network %s\n", cleanupNetwork)
+	if err := engine.Cleanup(ctx, dc, cleanupNetwork); err != nil {
+		fmt.Printf("[cleanup] WARNING: %v\n", err)
 	}
 
 	fmt.Println("[cleanup] done")

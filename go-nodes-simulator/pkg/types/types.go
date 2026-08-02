@@ -55,9 +55,9 @@ type CustomBinary struct {
 
 // Event is a single chaos action scheduled at a point in time.
 type Event struct {
-	At     Duration          `yaml:"at"`              // e.g. "10s", "1m30s"
-	Action string            `yaml:"action"`          // stop, restart, latency, partition, etc.
-	Target string            `yaml:"target"`          // node-2, node-*, random(2)
+	At     Duration          `yaml:"at"`     // e.g. "10s", "1m30s"
+	Action string            `yaml:"action"` // stop, restart, latency, partition, etc.
+	Target string            `yaml:"target"` // node-2, node-*, random(2)
 	Params map[string]string `yaml:"params,omitempty"`
 	Every  Duration          `yaml:"every,omitempty"` // repeat interval (e.g. "10s")
 	Count  int               `yaml:"count,omitempty"` // max repeat count (requires every)
@@ -122,7 +122,7 @@ type ContainerStats struct {
 
 // StatsSnapshot holds stats for all nodes at a point in time.
 type StatsSnapshot struct {
-	Timestamp time.Time                `json:"timestamp"`
+	Timestamp time.Time                 `json:"timestamp"`
 	Nodes     map[string]ContainerStats `json:"nodes"`
 }
 

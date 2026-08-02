@@ -14,14 +14,14 @@ const DefaultSolanaImage = "solanalabs/solana:v1.18.26"
 
 // SolanaDevnet orchestrates a Solana test-validator cluster.
 type SolanaDevnet struct {
-	docker      *docker.Client
+	docker      docker.API
 	networkName string
 	config      types.SolanaConfig
 	nodes       []string
 	status      func(string)
 }
 
-func NewSolanaDevnet(dc *docker.Client, networkName string, cfg types.SolanaConfig) *SolanaDevnet {
+func NewSolanaDevnet(dc docker.API, networkName string, cfg types.SolanaConfig) *SolanaDevnet {
 	if cfg.SlotsPerEpoch == 0 {
 		cfg.SlotsPerEpoch = 50
 	}

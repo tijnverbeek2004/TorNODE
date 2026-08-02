@@ -14,15 +14,26 @@ import (
 
 // Collector gathers container status and records chaos events and assertion results.
 type Collector struct {
-	docker     *docker.Client
+	docker     docker.API
 	mu         sync.Mutex
 	events     []types.EventRecord
 	assertions []types.AssertionResult
+	restarts   map[string]int
 }
 
 // NewCollector creates a metrics collector.
-func NewCollector(d *docker.Client) *Collector {
-	return &Collector{docker: d}
+func NewCollector(d docker.API) *Collector {
+	return &Collector{docker: d, restarts: make(map[string]int)}
+}
+
+// AddRestarts records restarts performed by the chaos executor, to be added to
+// whatever Docker's own restart-policy counter reports.
+func (c *Collector) AddRestarts(counts map[string]int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for name, count := range counts {
+		c.restarts[name] += count
+	}
 }
 
 // RecordEvent logs a chaos event that was executed.
@@ -59,14 +70,42 @@ func (c *Collector) Assertions() []types.AssertionResult {
 }
 
 // Snapshot polls Docker and returns current status of all nodetester nodes.
+//
+// Restart counts come from an inspect call per node rather than from the list:
+// Docker's container-list API simply does not carry RestartCount, so the old
+// list-only implementation reported 0 restarts for every node in every report,
+// in `nodetester status`, and in the TUI — for a chaos tool whose whole job
+// includes restarting things. Inspect is a handful of extra calls on a set
+// capped at 50 nodes, and Snapshot runs at end-of-run and on demand, not in the
+// event hot path.
 func (c *Collector) Snapshot(ctx context.Context) ([]types.NodeStatus, error) {
 	nodes, err := c.docker.ListNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
+	c.mu.Lock()
+	chaosRestarts := make(map[string]int, len(c.restarts))
+	for name, count := range c.restarts {
+		chaosRestarts[name] = count
+	}
+	c.mu.Unlock()
+
 	now := time.Now()
 	for i := range nodes {
 		nodes[i].LastChecked = now
+		// Restarts we performed ourselves. Docker's counter misses these
+		// entirely, so this is the number that actually reflects the scenario.
+		nodes[i].RestartCount = chaosRestarts[nodes[i].Name]
+
+		detail, err := c.docker.InspectNode(ctx, nodes[i].Name)
+		if err != nil {
+			// The container can disappear between list and inspect; keep the
+			// row we already have rather than failing the whole snapshot.
+			continue
+		}
+		// Plus any the restart policy triggered (a crash-looping node).
+		nodes[i].RestartCount += detail.RestartCount
+		nodes[i].State = detail.State
 	}
 	return nodes, nil
 }
@@ -75,7 +114,7 @@ func (c *Collector) Snapshot(ctx context.Context) ([]types.NodeStatus, error) {
 type Report struct {
 	Nodes      []types.NodeStatus      `json:"nodes"`
 	Events     []types.EventRecord     `json:"events"`
-	Assertions []types.AssertionResult  `json:"assertions,omitempty"`
+	Assertions []types.AssertionResult `json:"assertions,omitempty"`
 	Stats      []types.StatsSnapshot   `json:"stats,omitempty"`
 }
 
@@ -91,13 +130,11 @@ func (c *Collector) WriteReportWithStats(ctx context.Context, path string, stats
 		return fmt.Errorf("collecting final snapshot: %w", err)
 	}
 
-	c.mu.Lock()
-	events := make([]types.EventRecord, len(c.events))
-	copy(events, c.events)
-	c.mu.Unlock()
-
-	assertions := make([]types.AssertionResult, len(c.assertions))
-	copy(assertions, c.assertions)
+	// Both slices are written by assertion/event handlers running concurrently
+	// in the timeline, so both reads must hold the lock. Reading c.assertions
+	// unguarded here was a real data race, caught by `go test -race`.
+	events := c.Events()
+	assertions := c.Assertions()
 
 	report := Report{
 		Nodes:      nodes,

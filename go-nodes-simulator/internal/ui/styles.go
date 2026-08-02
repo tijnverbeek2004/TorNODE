@@ -4,13 +4,13 @@ import "github.com/charmbracelet/lipgloss"
 
 var (
 	// Colors
-	purple  = lipgloss.Color("99")
-	green   = lipgloss.Color("78")
-	red     = lipgloss.Color("196")
-	yellow  = lipgloss.Color("214")
-	dim     = lipgloss.Color("241")
-	white   = lipgloss.Color("255")
-	cyan    = lipgloss.Color("81")
+	purple   = lipgloss.Color("99")
+	green    = lipgloss.Color("78")
+	red      = lipgloss.Color("196")
+	yellow   = lipgloss.Color("214")
+	dim      = lipgloss.Color("241")
+	white    = lipgloss.Color("255")
+	cyan     = lipgloss.Color("81")
 	darkGray = lipgloss.Color("236")
 
 	// Title bar

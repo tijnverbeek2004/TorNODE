@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/tijnverbeek2004/nodetester/internal/docker"
 )
@@ -16,13 +17,45 @@ var randomPattern = regexp.MustCompile(`^random\((\d+)\)$`)
 
 // Executor runs chaos actions against real containers.
 type Executor struct {
-	docker      *docker.Client
+	docker      docker.API
 	networkName string
+
+	mu       sync.Mutex
+	restarts map[string]int
+	netem    map[string]netemState
 }
 
 // NewExecutor creates a chaos executor backed by a Docker client.
-func NewExecutor(d *docker.Client, networkName string) *Executor {
-	return &Executor{docker: d, networkName: networkName}
+func NewExecutor(d docker.API, networkName string) *Executor {
+	return &Executor{
+		docker:      d,
+		networkName: networkName,
+		restarts:    make(map[string]int),
+		netem:       make(map[string]netemState),
+	}
+}
+
+// RestartCounts returns how many times this executor restarted each node.
+//
+// Docker's own RestartCount only counts restarts triggered by a container's
+// restart *policy* — an explicit restart, which is what every chaos scenario
+// does, never increments it. Reading Docker's counter therefore reported zero
+// restarts in every report a chaos tool ever produced. Counting our own actions
+// is the only way to answer "how many times was this node restarted".
+func (e *Executor) RestartCounts() map[string]int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := make(map[string]int, len(e.restarts))
+	for name, count := range e.restarts {
+		out[name] = count
+	}
+	return out
+}
+
+func (e *Executor) recordRestart(target string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.restarts[target]++
 }
 
 // Run dispatches a chaos action to the appropriate handler.
@@ -52,6 +85,9 @@ func (e *Executor) Run(ctx context.Context, action, target string, params map[st
 			actionErr = e.docker.StopNode(ctx, t)
 		case "restart":
 			actionErr = e.docker.RestartNode(ctx, t)
+			if actionErr == nil {
+				e.recordRestart(t)
+			}
 		case "latency":
 			actionErr = e.latency(ctx, t, params)
 		case "loss":
@@ -136,6 +172,18 @@ func (e *Executor) resolveTargets(ctx context.Context, pattern string) ([]string
 	return allMatched, nil
 }
 
+// shellQuote wraps a value in single quotes, escaping any it contains.
+//
+// Header values and URLs are interpolated into an `sh -c` string. Only the body
+// was escaped before, so a single quote in a header value (or a crafted target)
+// broke out of the quoting into the shell. The YAML is author-written, so this
+// is not a privilege boundary — but nodetester runs in CI pipelines against
+// scenario files people copy around, and silently mangling a header containing
+// an apostrophe is a bug regardless.
+func shellQuote(v string) string {
+	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
+}
+
 func hasGlobChar(s string) bool {
 	for _, c := range s {
 		if c == '*' || c == '?' || c == '[' {
@@ -145,31 +193,118 @@ func hasGlobChar(s string) bool {
 	return false
 }
 
-// ensureIproute2 installs iproute2 (for tc) inside the container, skipping if already present.
-func (e *Executor) ensureIproute2(ctx context.Context, target string) error {
-	_, err := e.docker.Exec(ctx, target, []string{"sh", "-c",
-		"which tc >/dev/null 2>&1 || apk add --no-cache iproute2 2>/dev/null || apt-get update && apt-get install -y iproute2 2>/dev/null || true"})
-	if err != nil {
-		return fmt.Errorf("installing iproute2: %w", err)
+// ensurePackage installs a tool inside the container if it is not already there.
+//
+// The command is written as an explicit if/then rather than a chain of || and &&.
+// The previous one-liner —
+//
+//	which tc || apk add iproute2 || apt-get update && apt-get install -y iproute2 || true
+//
+// parses left-to-right at equal precedence, so it reads as
+// ((((which || apk) || apt-get update) && apt-get install) || true): when `which`
+// *succeeded*, the install still ran. Every chaos action paid for a redundant
+// package install on every invocation.
+func (e *Executor) ensurePackage(ctx context.Context, target, binary, pkg string) error {
+	script := fmt.Sprintf(
+		"if command -v %s >/dev/null 2>&1; then exit 0; fi; "+
+			"if command -v apk >/dev/null 2>&1; then apk add --no-cache %s >/dev/null 2>&1 && exit 0; fi; "+
+			"if command -v apt-get >/dev/null 2>&1; then "+
+			"apt-get update >/dev/null 2>&1 && apt-get install -y %s >/dev/null 2>&1 && exit 0; fi; "+
+			"command -v %s >/dev/null 2>&1",
+		binary, pkg, pkg, binary,
+	)
+	if _, err := e.docker.Exec(ctx, target, []string{"sh", "-c", script}); err != nil {
+		return fmt.Errorf("installing %s (for %s) on %s: %w", pkg, binary, target, err)
 	}
 	return nil
 }
 
-// applyNetem applies a tc netem rule. It tries "add" first, falls back to "change"
-// if a qdisc already exists. Note: change replaces the entire netem configuration.
-func (e *Executor) applyNetem(ctx context.Context, target string, netemArgs ...string) error {
+func (e *Executor) ensureIproute2(ctx context.Context, target string) error {
+	return e.ensurePackage(ctx, target, "tc", "iproute2")
+}
+
+// netemState tracks the netem options currently applied to a container, so that
+// applying a second impairment composes with the first instead of erasing it.
+//
+// `tc qdisc change ... netem <args>` replaces the *entire* netem configuration.
+// So a scenario that added 200ms latency and then 10% loss ended up with loss and
+// no latency — silently, with both actions reported as successful. Remembering
+// the options and re-issuing the union is what makes chaos additive, which is
+// what anyone writing "degrade this link" expects.
+type netemState struct {
+	delay     string
+	jitter    string
+	loss      string
+	corrupt   string
+	reorder   string
+	duplicate string
+}
+
+func (n netemState) args() []string {
+	var args []string
+	if n.delay != "" {
+		args = append(args, "delay", n.delay)
+		if n.jitter != "" {
+			args = append(args, n.jitter)
+		}
+	}
+	if n.reorder != "" {
+		// reorder is meaningless without a delay to reorder against.
+		if n.delay == "" {
+			args = append(args, "delay", "10ms")
+		}
+		args = append(args, "reorder", n.reorder)
+	}
+	if n.loss != "" {
+		args = append(args, "loss", n.loss)
+	}
+	if n.corrupt != "" {
+		args = append(args, "corrupt", n.corrupt)
+	}
+	if n.duplicate != "" {
+		args = append(args, "duplicate", n.duplicate)
+	}
+	return args
+}
+
+// mutateNetem updates a container's impairment set and re-applies the union.
+func (e *Executor) mutateNetem(ctx context.Context, target string, mutate func(*netemState)) error {
 	if err := e.ensureIproute2(ctx, target); err != nil {
 		return err
 	}
 
+	e.mu.Lock()
+	state := e.netem[target]
+	mutate(&state)
+	e.netem[target] = state
+	e.mu.Unlock()
+
+	return e.applyNetem(ctx, target, state.args()...)
+}
+
+// applyNetem installs a netem qdisc with exactly the given options, replacing
+// whatever is on the interface now.
+func (e *Executor) applyNetem(ctx context.Context, target string, netemArgs ...string) error {
+	if len(netemArgs) == 0 {
+		_, _ = e.docker.Exec(ctx, target, []string{"tc", "qdisc", "del", "dev", "eth0", "root"})
+		return nil
+	}
+
 	addCmd := append([]string{"tc", "qdisc", "add", "dev", "eth0", "root", "netem"}, netemArgs...)
-	_, err := e.docker.Exec(ctx, target, addCmd)
-	if err != nil {
-		changeCmd := append([]string{"tc", "qdisc", "change", "dev", "eth0", "root", "netem"}, netemArgs...)
-		_, err = e.docker.Exec(ctx, target, changeCmd)
-		if err != nil {
-			return fmt.Errorf("applying tc netem: %w", err)
-		}
+	if _, err := e.docker.Exec(ctx, target, addCmd); err == nil {
+		return nil
+	}
+
+	changeCmd := append([]string{"tc", "qdisc", "change", "dev", "eth0", "root", "netem"}, netemArgs...)
+	if _, err := e.docker.Exec(ctx, target, changeCmd); err == nil {
+		return nil
+	}
+
+	// A non-netem qdisc (tbf, from a bandwidth action) is on the root and cannot
+	// be `change`d into netem. Replace it outright rather than failing.
+	_, _ = e.docker.Exec(ctx, target, []string{"tc", "qdisc", "del", "dev", "eth0", "root"})
+	if _, err := e.docker.Exec(ctx, target, addCmd); err != nil {
+		return fmt.Errorf("applying tc netem: %w", err)
 	}
 	return nil
 }
@@ -184,15 +319,18 @@ func (e *Executor) latency(ctx context.Context, target string, params map[string
 		return fmt.Errorf("invalid latency ms value: %q", msStr)
 	}
 	// Support optional jitter: delay Xms Yms (uniform distribution ±Y around X)
-	args := []string{"delay", fmt.Sprintf("%dms", ms)}
+	jitterArg := ""
 	if jitter, ok := params["jitter"]; ok {
 		j, err := strconv.Atoi(jitter)
 		if err != nil || j < 0 {
 			return fmt.Errorf("invalid jitter value: %q", jitter)
 		}
-		args = append(args, fmt.Sprintf("%dms", j))
+		jitterArg = fmt.Sprintf("%dms", j)
 	}
-	return e.applyNetem(ctx, target, args...)
+	return e.mutateNetem(ctx, target, func(n *netemState) {
+		n.delay = fmt.Sprintf("%dms", ms)
+		n.jitter = jitterArg
+	})
 }
 
 func (e *Executor) loss(ctx context.Context, target string, params map[string]string) error {
@@ -204,7 +342,9 @@ func (e *Executor) loss(ctx context.Context, target string, params map[string]st
 	if err != nil || pct <= 0 || pct > 100 {
 		return fmt.Errorf("invalid loss percent: %q (must be 0-100)", pctStr)
 	}
-	return e.applyNetem(ctx, target, "loss", fmt.Sprintf("%.1f%%", pct))
+	return e.mutateNetem(ctx, target, func(n *netemState) {
+		n.loss = fmt.Sprintf("%.1f%%", pct)
+	})
 }
 
 func (e *Executor) corrupt(ctx context.Context, target string, params map[string]string) error {
@@ -216,7 +356,9 @@ func (e *Executor) corrupt(ctx context.Context, target string, params map[string
 	if err != nil || pct <= 0 || pct > 100 {
 		return fmt.Errorf("invalid corrupt percent: %q (must be 0-100)", pctStr)
 	}
-	return e.applyNetem(ctx, target, "corrupt", fmt.Sprintf("%.1f%%", pct))
+	return e.mutateNetem(ctx, target, func(n *netemState) {
+		n.corrupt = fmt.Sprintf("%.1f%%", pct)
+	})
 }
 
 func (e *Executor) reorder(ctx context.Context, target string, params map[string]string) error {
@@ -228,12 +370,15 @@ func (e *Executor) reorder(ctx context.Context, target string, params map[string
 	if err != nil || pct <= 0 || pct > 100 {
 		return fmt.Errorf("invalid reorder percent: %q (must be 0-100)", pctStr)
 	}
-	// reorder requires a base delay to have any observable effect
+	// reorder requires a base delay to have any observable effect. Only set one
+	// if the caller asked for it or nothing else already established a delay.
 	delay := params["delay"]
-	if delay == "" {
-		delay = "10ms"
-	}
-	return e.applyNetem(ctx, target, "delay", delay, "reorder", fmt.Sprintf("%.1f%%", pct))
+	return e.mutateNetem(ctx, target, func(n *netemState) {
+		n.reorder = fmt.Sprintf("%.1f%%", pct)
+		if delay != "" {
+			n.delay = delay
+		}
+	})
 }
 
 func (e *Executor) duplicate(ctx context.Context, target string, params map[string]string) error {
@@ -245,14 +390,14 @@ func (e *Executor) duplicate(ctx context.Context, target string, params map[stri
 	if err != nil || pct <= 0 || pct > 100 {
 		return fmt.Errorf("invalid duplicate percent: %q (must be 0-100)", pctStr)
 	}
-	return e.applyNetem(ctx, target, "duplicate", fmt.Sprintf("%.1f%%", pct))
+	return e.mutateNetem(ctx, target, func(n *netemState) {
+		n.duplicate = fmt.Sprintf("%.1f%%", pct)
+	})
 }
 
 func (e *Executor) stress(ctx context.Context, target string, params map[string]string) error {
-	// Install stress-ng if not present (skip network fetch if already installed)
-	if _, err := e.docker.Exec(ctx, target, []string{"sh", "-c",
-		"which stress-ng >/dev/null 2>&1 || apk add --no-cache stress-ng 2>/dev/null || apt-get update && apt-get install -y stress-ng 2>/dev/null || true"}); err != nil {
-		return fmt.Errorf("installing stress-ng: %w", err)
+	if err := e.ensurePackage(ctx, target, "stress-ng", "stress-ng"); err != nil {
+		return err
 	}
 
 	// Build stress-ng command from params
@@ -272,15 +417,18 @@ func (e *Executor) stress(ctx context.Context, target string, params map[string]
 	if hdd, ok := params["hdd"]; ok {
 		args = append(args, "--hdd", hdd)
 	}
+	// Check for a stressor *before* appending --timeout. Appending first made
+	// len(args) always >= 3, so this guard could never fire and a stressor-less
+	// stress action silently ran `stress-ng --timeout 30s`, which does nothing.
+	if len(args) == 1 {
+		return fmt.Errorf("stress action requires at least one stressor (cpu, vm, io, hdd)")
+	}
+
 	duration := params["duration"]
 	if duration == "" {
 		duration = "30s"
 	}
 	args = append(args, "--timeout", duration)
-
-	if len(args) == 1 {
-		return fmt.Errorf("stress action requires at least one stressor (cpu, vm, io, hdd)")
-	}
 
 	// Run in background so it doesn't block the event pipeline
 	cmd := strings.Join(args, " ") + " &"
@@ -326,9 +474,14 @@ func (e *Executor) bandwidth(ctx context.Context, target string, params map[stri
 		return err
 	}
 
-	// Remove any existing netem qdisc first, then add tbf (token bucket filter)
-	// tbf is a different qdisc than netem — they can't coexist on the same root
+	// tbf and netem are different qdiscs and cannot share a root, so applying a
+	// bandwidth cap necessarily discards any netem impairment. Forget the netem
+	// state too, otherwise a later latency/loss action would silently "restore"
+	// impairments the user thinks they replaced.
 	_, _ = e.docker.Exec(ctx, target, []string{"tc", "qdisc", "del", "dev", "eth0", "root"})
+	e.mu.Lock()
+	delete(e.netem, target)
+	e.mu.Unlock()
 
 	_, err := e.docker.Exec(ctx, target, []string{
 		"tc", "qdisc", "add", "dev", "eth0", "root", "tbf",
@@ -399,36 +552,32 @@ func (e *Executor) httpRequest(ctx context.Context, target string, params map[st
 
 	// Use BusyBox wget for GET/POST (available on all Alpine images).
 	// For other methods, fall back to a raw shell HTTP request.
+	headerFlags := ""
+	for _, h := range headers {
+		headerFlags += " --header=" + shellQuote(h)
+	}
+
 	var cmd string
 	switch method {
 	case "GET":
-		cmd = fmt.Sprintf("wget -q -O - -T 10 '%s' 2>&1", url)
+		cmd = fmt.Sprintf("wget -q -O - -T 10 %s 2>&1", shellQuote(url))
 	case "POST":
-		escaped := strings.ReplaceAll(body, "'", "'\\''")
-		headerFlags := ""
-		for _, h := range headers {
-			headerFlags += fmt.Sprintf(" --header='%s'", h)
-		}
-		cmd = fmt.Sprintf("wget -q -O - -T 10%s --post-data='%s' '%s' 2>&1", headerFlags, escaped, url)
+		cmd = fmt.Sprintf("wget -q -O - -T 10%s --post-data=%s %s 2>&1",
+			headerFlags, shellQuote(body), shellQuote(url))
 	default:
-		// For PUT/DELETE/PATCH etc, build a raw HTTP request with sh
-		escaped := strings.ReplaceAll(body, "'", "'\\''")
-		headerFlags := ""
+		// PUT/DELETE/PATCH: busybox wget cannot set the method, so use curl,
+		// installing it only if it is genuinely missing.
+		cmd = "if ! command -v curl >/dev/null 2>&1; then " +
+			"apk add --no-cache curl >/dev/null 2>&1 || " +
+			"(apt-get update >/dev/null 2>&1 && apt-get install -y curl >/dev/null 2>&1); fi; "
+		cmd += fmt.Sprintf("curl -s -X %s -m 10", shellQuote(method))
 		for _, h := range headers {
-			headerFlags += fmt.Sprintf(" --header='%s'", h)
-		}
-		// Try busybox wget first (some versions support --post-data for any method via header override)
-		// Fall back: install curl if needed
-		cmd = fmt.Sprintf(
-			"(which curl >/dev/null 2>&1 || apk add --no-cache curl >/dev/null 2>&1) && "+
-				"curl -s -X %s -m 10", method)
-		for _, h := range headers {
-			cmd += fmt.Sprintf(" -H '%s'", h)
+			cmd += " -H " + shellQuote(h)
 		}
 		if body != "" {
-			cmd += fmt.Sprintf(" -d '%s'", escaped)
+			cmd += " -d " + shellQuote(body)
 		}
-		cmd += fmt.Sprintf(" '%s' 2>&1", url)
+		cmd += fmt.Sprintf(" %s 2>&1", shellQuote(url))
 	}
 
 	output, err := e.docker.Exec(ctx, runner, []string{"sh", "-c", cmd})
@@ -530,8 +679,20 @@ func (e *Executor) heal(ctx context.Context, target string) error {
 	}
 
 	for _, node := range targets {
+		// Drop partition rules...
 		_, _ = e.docker.Exec(ctx, node, []string{"sh", "-c",
 			"iptables -F NODETESTER 2>/dev/null; iptables -D INPUT -j NODETESTER 2>/dev/null; iptables -D OUTPUT -j NODETESTER 2>/dev/null; iptables -X NODETESTER 2>/dev/null; true"})
+
+		// ...and every tc impairment. heal previously only undid iptables, so
+		// latency, loss, corruption, and bandwidth caps were permanent for the
+		// life of the container: there was no way to express "recover" in a
+		// scenario, which rules out testing exactly the half of a chaos run
+		// people care most about.
+		_, _ = e.docker.Exec(ctx, node, []string{"sh", "-c",
+			"tc qdisc del dev eth0 root 2>/dev/null; true"})
+		e.mu.Lock()
+		delete(e.netem, node)
+		e.mu.Unlock()
 	}
 
 	return nil
@@ -550,18 +711,13 @@ func (e *Executor) resolveIPs(ctx context.Context, names []string) ([]string, er
 }
 
 func (e *Executor) ensureIptables(ctx context.Context, node string) error {
-	_, err := e.docker.Exec(ctx, node, []string{"sh", "-c",
-		"which iptables >/dev/null 2>&1 || apk add --no-cache iptables 2>/dev/null || apt-get update && apt-get install -y iptables 2>/dev/null || true"})
-	if err != nil {
-		return fmt.Errorf("installing iptables on %s: %w", node, err)
-	}
-	return nil
+	return e.ensurePackage(ctx, node, "iptables", "iptables")
 }
 
 func (e *Executor) blockIP(ctx context.Context, node, ip string) error {
 	setup := fmt.Sprintf(
-		"iptables -N NODETESTER 2>/dev/null || true; "+
-			"iptables -C INPUT -j NODETESTER 2>/dev/null || iptables -A INPUT -j NODETESTER; "+
+		"iptables -N NODETESTER 2>/dev/null || true; " +
+			"iptables -C INPUT -j NODETESTER 2>/dev/null || iptables -A INPUT -j NODETESTER; " +
 			"iptables -C OUTPUT -j NODETESTER 2>/dev/null || iptables -A OUTPUT -j NODETESTER",
 	)
 	if _, err := e.docker.Exec(ctx, node, []string{"sh", "-c", setup}); err != nil {

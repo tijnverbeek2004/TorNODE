@@ -14,14 +14,14 @@ const DefaultBitcoinImage = "ruimarinho/bitcoin-core:latest"
 
 // BtcDevnet orchestrates a Bitcoin regtest network.
 type BtcDevnet struct {
-	docker      *docker.Client
+	docker      docker.API
 	networkName string
 	config      types.BitcoinConfig
 	nodes       []string
 	status      func(string)
 }
 
-func NewBtcDevnet(dc *docker.Client, networkName string, cfg types.BitcoinConfig) *BtcDevnet {
+func NewBtcDevnet(dc docker.API, networkName string, cfg types.BitcoinConfig) *BtcDevnet {
 	if cfg.BlockTime == 0 {
 		cfg.BlockTime = 10
 	}

@@ -11,18 +11,27 @@ import (
 
 // StatsCollector polls container resource usage at a fixed interval.
 type StatsCollector struct {
-	docker    *docker.Client
+	docker    docker.API
 	nodeNames []string
 	interval  time.Duration
 
-	mu        sync.Mutex
-	history   []types.StatsSnapshot
-	latest    map[string]types.ContainerStats
-	onUpdate  func(map[string]types.ContainerStats) // callback on each poll
+	mu       sync.Mutex
+	history  []types.StatsSnapshot
+	latest   map[string]types.ContainerStats
+	onUpdate func(map[string]types.ContainerStats) // callback on each poll
+
+	// done closes when the polling goroutine has actually returned. Cancelling
+	// the context only *signals* it — the goroutine may still be inside
+	// onUpdate, and the TUI's callback writes to a channel the caller is about
+	// to close. Waiting here is what stops that becoming a send-on-closed-channel
+	// panic at the end of a run.
+	done    chan struct{}
+	once    sync.Once
+	started bool
 }
 
 // NewStatsCollector creates a stats poller for the given nodes.
-func NewStatsCollector(dc *docker.Client, nodeNames []string, interval time.Duration, onUpdate func(map[string]types.ContainerStats)) *StatsCollector {
+func NewStatsCollector(dc docker.API, nodeNames []string, interval time.Duration, onUpdate func(map[string]types.ContainerStats)) *StatsCollector {
 	if interval <= 0 {
 		interval = 2 * time.Second
 	}
@@ -32,15 +41,36 @@ func NewStatsCollector(dc *docker.Client, nodeNames []string, interval time.Dura
 		interval:  interval,
 		latest:    make(map[string]types.ContainerStats),
 		onUpdate:  onUpdate,
+		done:      make(chan struct{}),
 	}
 }
 
-// Start begins polling in a goroutine. Cancel the context to stop.
+// Start begins polling in a goroutine. Cancel the context to make it stop, then
+// call Stop to wait for it to actually be gone.
 func (sc *StatsCollector) Start(ctx context.Context) {
+	sc.mu.Lock()
+	sc.started = true
+	sc.mu.Unlock()
 	go sc.loop(ctx)
 }
 
+// Stop blocks until the polling goroutine has returned.
+//
+// Callers must invoke this before tearing down anything onUpdate touches.
+// Idempotent, and a no-op if Start was never called.
+func (sc *StatsCollector) Stop() {
+	sc.mu.Lock()
+	started := sc.started
+	sc.mu.Unlock()
+	if !started {
+		return
+	}
+	<-sc.done
+}
+
 func (sc *StatsCollector) loop(ctx context.Context) {
+	defer sc.once.Do(func() { close(sc.done) })
+
 	ticker := time.NewTicker(sc.interval)
 	defer ticker.Stop()
 
