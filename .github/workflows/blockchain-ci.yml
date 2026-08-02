@@ -4,9 +4,11 @@ on:
   push:
     paths:
       - "blockchain/**"
+      - ".github/workflows/blockchain-ci.yml"
   pull_request:
     paths:
       - "blockchain/**"
+      - ".github/workflows/blockchain-ci.yml"
 
 jobs:
   test:
@@ -19,6 +21,62 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: blockchain/pyproject.toml
       - run: pip install -e ".[dev]"
       - run: ruff check .
-      - run: pytest
+      # The network tests bind real sockets and depend on wall-clock slot timing,
+      # so they are slower and more timing-sensitive than the rest. Splitting them
+      # out means a unit-test failure is reported without waiting on them, and a
+      # flake here is immediately distinguishable from a logic regression.
+      - name: Unit tests
+        run: pytest -q --ignore=tests/test_network.py
+      - name: Multi-node integration tests
+        run: pytest -q tests/test_network.py
+
+  docker:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: blockchain
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the node image
+        run: docker build -f docker/Dockerfile -t tornode:ci .
+      # Proves the image actually runs a devnet, not just that it builds.
+      - name: Smoke-test a 3-node devnet
+        run: |
+          docker network create tornode-ci
+          for i in 0 1 2; do
+            boots=""
+            for j in 0 1 2; do
+              [ "$i" -ne "$j" ] && boots="$boots --bootnode tor-$j:26656"
+            done
+            docker run -d --name "tor-$i" --network tornode-ci \
+              -p "$((8545 + i)):8545" tornode:ci \
+              --node-id "node-$i" --listen 0.0.0.0:26656 --rpc 0.0.0.0:8545 \
+              --dev-validators 3 --node-index "$i" --block-time 1.0 $boots
+          done
+
+          echo "waiting for the chain to produce blocks..."
+          height=0
+          for _ in $(seq 1 30); do
+            height=$(curl -fsS http://127.0.0.1:8545/status 2>/dev/null \
+              | python3 -c 'import sys,json; print(json.load(sys.stdin)["height"])' 2>/dev/null || echo 0)
+            [ "${height:-0}" -ge 3 ] && break
+            sleep 1
+          done
+
+          heads=$(for i in 0 1 2; do
+            curl -fsS "http://127.0.0.1:$((8545 + i))/status" \
+              | python3 -c 'import sys,json; print(json.load(sys.stdin)["head"])'
+          done | sort -u | wc -l)
+
+          echo "height=$height distinct_heads=$heads"
+          test "${height:-0}" -ge 3 || { docker logs tor-0; echo "chain did not produce blocks"; exit 1; }
+          test "$heads" -eq 1 || { docker logs tor-0; echo "nodes did not converge"; exit 1; }
+      - name: Tear down
+        if: always()
+        run: |
+          docker rm -f tor-0 tor-1 tor-2 2>/dev/null || true
+          docker network rm tornode-ci 2>/dev/null || true

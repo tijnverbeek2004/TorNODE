@@ -11,6 +11,12 @@ dependencies = [
     "pydantic>=2.7",
     "websockets>=12.0",
     "httpx>=0.27",
+    # secp256k1 signing/recovery, keccak-256, and RLP. eth-account handles both
+    # legacy and EIP-1559 typed transactions, so unmodified web3.py/ethers.js
+    # clients can sign against a tornode devnet. All MIT-licensed and free.
+    "eth-account>=0.13",
+    "eth-utils>=4.0",
+    "rlp>=4.0",
 ]
 
 [project.optional-dependencies]
@@ -18,6 +24,9 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "ruff>=0.6",
+    # Used by examples/web3_demo.py to prove an unmodified Ethereum client can
+    # drive a tornode devnet. Not needed to run a node.
+    "web3>=7.0",
 ]
 
 [project.scripts]
@@ -33,3 +42,19 @@ include = ["tornode*"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+
+# Selected explicitly rather than relying on ruff's defaults: the default rule set
+# widens between ruff releases, and with an unpinned `ruff>=0.6` that means CI can
+# start failing on untouched code. Pinning the selection keeps lint reproducible.
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests reach into internals deliberately and assert on private helpers.
+"tests/*" = ["E501"]
+
+[tool.pytest.ini_options]
+# pytest-asyncio is a dependency; without this every async test is silently
+# skipped rather than failing loudly.
+asyncio_mode = "auto"
+testpaths = ["tests"]

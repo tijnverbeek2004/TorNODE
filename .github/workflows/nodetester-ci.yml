@@ -1,0 +1,48 @@
+name: nodetester-ci
+
+# The Go half is the larger and more mature of the two, and until now it had no
+# CI at all — only the Python side was covered. A data race in
+# internal/metrics/collector.go shipped as a direct result, which is why the
+# race detector is on by default here rather than as an optional extra job.
+
+on:
+  push:
+    paths:
+      - "go-nodes-simulator/**"
+      - ".github/workflows/nodetester-ci.yml"
+  pull_request:
+    paths:
+      - "go-nodes-simulator/**"
+      - ".github/workflows/nodetester-ci.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go-nodes-simulator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go-nodes-simulator/go.mod
+          cache-dependency-path: go-nodes-simulator/go.sum
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Check go.mod is tidy
+        run: |
+          cp go.mod go.mod.bak && cp go.sum go.sum.bak
+          go mod tidy
+          if ! diff -q go.mod go.mod.bak >/dev/null; then
+            echo "go.mod is not tidy — run 'go mod tidy' and commit the result:"
+            diff go.mod.bak go.mod || true
+            exit 1
+          fi
+
+      - name: Test with the race detector
+        run: go test -race ./...
