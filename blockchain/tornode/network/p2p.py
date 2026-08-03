@@ -226,6 +226,23 @@ class GossipNetwork:
                 await websocket.close()
             return None
 
+        # The genesis hash alone is not enough. chain_id is not committed to in
+        # the genesis block, so two networks that differ *only* by chain id
+        # produce an identical genesis hash and would otherwise peer happily —
+        # exchanging blocks whose transactions were signed for a different
+        # network. Check it explicitly.
+        their_chain_id = int(payload.get("chain_id", 0) or 0)
+        if self.chain_id and their_chain_id and their_chain_id != self.chain_id:
+            log.warning(
+                "refusing peer %s: chain id %d does not match ours %d",
+                peer_id,
+                their_chain_id,
+                self.chain_id,
+            )
+            with contextlib.suppress(Exception):
+                await websocket.close()
+            return None
+
         peer = Peer(peer_id, payload.get("listen_addr") or address, websocket)
         peer.height = int(payload.get("height", 0))
         self.peers[peer_id] = peer

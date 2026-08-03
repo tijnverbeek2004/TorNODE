@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -106,10 +107,18 @@ func (d *TorNodeDevnet) startNodes(ctx context.Context, validators int) error {
 		}
 		args = append(args, boots...)
 
-		cmd := fmt.Sprintf("tornode-node %s > /tmp/tornode.log 2>&1 &",
-			strings.Join(args, " "))
-		if _, err := d.docker.Exec(ctx, name, []string{"sh", "-c", cmd}); err != nil {
-			return fmt.Errorf("starting tornode on %s: %w", name, err)
+		// Write the launch command rather than running it. The container's own
+		// command watches for this file and execs it, so the node is restarted
+		// with the container — exec'ing it directly meant `docker restart`
+		// brought back an idle container with no chain process in it.
+		script := fmt.Sprintf(
+			"#!/bin/sh\nexec tornode-node %s > /tmp/tornode.log 2>&1\n",
+			strings.Join(args, " "),
+		)
+		if err := d.docker.CopyToContainer(
+			ctx, name, "/tmp", filepath.Base(docker.StartScriptPath), []byte(script), 0o755,
+		); err != nil {
+			return fmt.Errorf("installing start script on %s: %w", name, err)
 		}
 	}
 	return nil

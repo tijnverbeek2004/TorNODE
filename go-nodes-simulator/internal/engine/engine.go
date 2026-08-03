@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/tijnverbeek2004/nodetester/internal/assert"
@@ -315,14 +316,47 @@ func injectBinary(ctx context.Context, dc docker.API, nodeNames []string, bin *t
 		if err := dc.CopyFileToContainer(ctx, name, "/usr/local/bin/", binaryName, absPath); err != nil {
 			return fmt.Errorf("copying binary to %s: %w", name, err)
 		}
-		cmd := "/usr/local/bin/" + binaryName
+
+		launch := "/usr/local/bin/" + binaryName
 		for _, arg := range bin.Args {
-			cmd += " " + arg
+			launch += " " + shellQuote(arg)
 		}
-		cmd += " > /var/log/p2p-node.log 2>&1 &"
-		if _, err := dc.Exec(ctx, name, []string{"sh", "-c", cmd}); err != nil {
-			return fmt.Errorf("starting binary on %s: %w", name, err)
+
+		// Two things this has to get right, both learned the hard way:
+		//
+		// The log goes to /tmp, not /var/log. A well-built node image runs its
+		// process unprivileged, and /var/log is root-owned — the redirect failed,
+		// which killed the whole command before the binary ever ran.
+		//
+		// And the failure has to be *detected*. Backgrounding with `&` makes sh
+		// exit 0 whatever happens to the child, so injection reported success
+		// while starting nothing at all. Capture the pid, give it a moment, and
+		// check it is still alive — surfacing the log when it is not, since a
+		// binary built for the wrong platform is the likeliest cause.
+		script := fmt.Sprintf(
+			"nohup %s > %s 2>&1 & echo $! > %s; sleep 0.5; "+
+				"if ! kill -0 $(cat %s) 2>/dev/null; then "+
+				"echo '--- process exited immediately; its output follows ---'; "+
+				"cat %s 2>/dev/null; exit 1; fi",
+			launch, InjectedBinaryLog, injectedPidFile, injectedPidFile, InjectedBinaryLog,
+		)
+
+		out, err := dc.Exec(ctx, name, []string{"sh", "-c", script})
+		if err != nil {
+			return fmt.Errorf("starting %s on %s: %w\n%s", binaryName, name, err, strings.TrimSpace(out))
 		}
 	}
 	return nil
+}
+
+// InjectedBinaryLog is where an injected binary's output goes. /tmp because it
+// is the one directory an unprivileged container user can always write to;
+// `nodetester logs` reads it from here.
+const InjectedBinaryLog = "/tmp/nodetester-binary.log"
+
+const injectedPidFile = "/tmp/nodetester-binary.pid"
+
+// shellQuote wraps an argument for `sh -c`, escaping embedded single quotes.
+func shellQuote(v string) string {
+	return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'"
 }

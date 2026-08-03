@@ -112,12 +112,26 @@ func (c *Client) CreateNode(ctx context.Context, name, networkName string, spec 
 		},
 	}
 
-	// Images like ethereum/client-go set geth as ENTRYPOINT, so our cmd
-	// gets appended as geth args instead of running as a standalone command.
-	// Override the entrypoint so the keep-alive command runs correctly.
+	// Images like ethereum/client-go set geth as ENTRYPOINT, so our cmd gets
+	// appended as geth args instead of running as a standalone command. Override
+	// the entrypoint so our own command runs.
+	//
+	// That command is a supervisor rather than a bare `sleep infinity`, because
+	// preset nodes are started by exec'ing into an already-running container —
+	// which means `docker restart` brought back the sleep and *not* the node.
+	// The container reported `running` while the chain process inside it was
+	// gone, so every restart in every preset scenario silently produced a dead
+	// node that still passed a state assertion.
+	//
+	// Presets that write StartScriptPath get re-launched on every restart.
+	// Presets that do not are unaffected: the loop is then indistinguishable
+	// from the sleep it replaces.
 	if spec.Preset != "" && len(spec.Command) == 0 {
 		containerCfg.Entrypoint = []string{"sh", "-c"}
-		containerCfg.Cmd = []string{"sleep infinity"}
+		containerCfg.Cmd = []string{fmt.Sprintf(
+			"while true; do if [ -f %s ]; then exec sh %s; fi; sleep 0.3; done",
+			StartScriptPath, StartScriptPath,
+		)}
 	}
 
 	hostCfg := &container.HostConfig{}

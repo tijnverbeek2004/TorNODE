@@ -297,3 +297,34 @@ async def test_a_late_node_catches_up(genesis):
         if latecomer is not None:
             await latecomer.stop()
         await cluster.stop()
+
+
+async def test_handshake_refuses_a_peer_on_a_different_chain_id(genesis):
+    """chain_id is not committed to in the genesis block.
+
+    Two networks differing only by chain id therefore produce an *identical*
+    genesis hash, so the genesis check alone lets them peer — and then they
+    exchange blocks whose transactions were signed for a different network.
+    """
+    ports = [free_port(), free_port()]
+
+    other = GenesisConfig.for_dev_network(3, chain_id=CHAIN_ID + 1, block_time=BLOCK_TIME)
+    assert other.build_block().hash() == genesis.build_block().hash(), (
+        "this test is only meaningful while chain_id stays outside the genesis hash"
+    )
+
+    ours = build_node(0, genesis, ports[0])
+    stranger = build_node(1, other, ports[1])
+
+    await ours.start()
+    await stranger.start()
+    try:
+        await stranger.network.connect(f"127.0.0.1:{ports[0]}")
+        stayed_apart = await wait_for(
+            lambda: ours.network.peer_count == 0 and stranger.network.peer_count == 0,
+            timeout=3.0,
+        )
+        assert stayed_apart, "a peer on a different chain id must not be accepted"
+    finally:
+        await ours.stop()
+        await stranger.stop()

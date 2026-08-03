@@ -1,5 +1,7 @@
 # Go
 go-nodes-simulator/nodetester
+go-nodes-simulator/build/
+blockchain/examples/refclient/refclient
 go-nodes-simulator/*.exe
 go-nodes-simulator/report.html
 go-nodes-simulator/internal/report/*.tmp

@@ -1,0 +1,109 @@
+# Conformance: does a node client survive a devnet under chaos?
+#
+# This is the loop TorNODE exists for — write a client, point it at a devnet,
+# break the network, see whether it kept up. The client under test here is the
+# reference implementation, written only against blockchain/PROTOCOL.md, but the
+# scenario is the template for your own: swap `binary.path` and keep the
+# assertions.
+#
+# Build the client first (linux/amd64 is what the containers run):
+#   cd ../blockchain/examples/refclient
+#   GOOS=linux GOARCH=amd64 go build -o ../../../go-nodes-simulator/build/refclient .
+#
+# The client is injected into all four containers, alongside the tornode
+# validators, and dials node-1. Each instance derives its peer id from its
+# hostname, so they do not collide.
+
+nodes:
+  preset: tornode
+  count: 4
+  tornode:
+    chain_id: 7777
+    block_time: 1.0
+  binary:
+    path: ./build/refclient
+    args: ["--bootnode", "node-1:26656", "--status", "127.0.0.1:9545", "--verify"]
+  resources:
+    memory: 512m
+    pids: 256
+
+events:
+  # Kill a validator the client is not dialling.
+  - at: 25s
+    action: stop
+    target: node-3
+
+  # Then the one it *is* dialling, which forces a reconnect (PROTOCOL.md §9).
+  - at: 40s
+    action: stop
+    target: node-1
+
+  - at: 55s
+    action: restart
+    target: node-1
+
+  # Degrade the surviving link rather than cutting it.
+  - at: 70s
+    action: latency
+    target: node-2
+    params:
+      ms: "250"
+
+  - at: 80s
+    action: loss
+    target: node-2
+    params:
+      percent: "10"
+
+  - at: 95s
+    action: heal
+    target: node-2
+
+assertions:
+  # The client came up and peered at all.
+  - at: 15s
+    type: exec
+    target: node-2
+    command: "curl -fsS http://127.0.0.1:9545/status"
+    contains: '"peers":1'
+
+  # It is following the chain, not merely connected.
+  - at: 20s
+    type: exec
+    target: node-2
+    command: >-
+      h=$(curl -fsS http://127.0.0.1:9545/status | sed 's/.*"height":\([0-9]*\).*/\1/');
+      echo "client_height=$h";
+      [ "$h" -gt 2 ] && echo SYNCED || echo BEHIND
+    contains: "SYNCED"
+
+  # Survived losing the node it was dialling, and resynced afterwards.
+  - at: 68s
+    type: exec
+    target: node-2
+    command: >-
+      h1=$(curl -fsS http://127.0.0.1:9545/status | sed 's/.*"height":\([0-9]*\).*/\1/');
+      sleep 6;
+      h2=$(curl -fsS http://127.0.0.1:9545/status | sed 's/.*"height":\([0-9]*\).*/\1/');
+      echo "before=$h1 after=$h2";
+      [ "$h2" -gt "$h1" ] && echo STILL_FOLLOWING || echo STALLED
+    contains: "STILL_FOLLOWING"
+
+  # The whole point of verification: not one block failed its hash or seal.
+  # A client that accepted a malformed block would show a non-zero count here.
+  - at: 105s
+    type: exec
+    target: node-2
+    command: "curl -fsS http://127.0.0.1:9545/status"
+    contains: '"rejected":0'
+
+  # And the client's head agrees with the node it is running beside.
+  - at: 108s
+    type: exec
+    target: node-2
+    command: >-
+      client=$(curl -fsS http://127.0.0.1:9545/status | sed 's/.*"head":"\([^"]*\)".*/\1/');
+      node=$(curl -fsS http://127.0.0.1:8545/status | sed 's/.*"head":"\([^"]*\)".*/\1/');
+      echo "client=$(echo $client | cut -c1-18) node=$(echo $node | cut -c1-18)";
+      [ "$client" = "$node" ] && echo HEADS_AGREE || echo HEADS_DIFFER
+    contains: "HEADS_AGREE"

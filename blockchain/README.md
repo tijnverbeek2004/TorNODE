@@ -41,6 +41,23 @@ To prove Ethereum compatibility end to end — three node processes driven by re
 python examples/web3_demo.py
 ```
 
+## Writing your own node client
+
+[PROTOCOL.md](PROTOCOL.md) is the full P2P wire spec — handshake, message
+envelope, gossip, sync, and the exact hashing and signing rules. Every hashing
+claim in it is checked against the implementation by
+[tests/test_protocol_spec.py](tests/test_protocol_spec.py), which re-implements
+the spec from the document text and fails the build if the two drift.
+
+[examples/refclient](examples/refclient) is a ~350-line client written against
+that document and nothing else — separate Go module, no shared code, hand-rolled
+RLP and keccak. It is evidence the spec is followable: if the document were
+wrong, that program could not sync.
+
+To chaos-test your own client, point
+[tornode-conformance.yaml](../go-nodes-simulator/examples/tornode-conformance.yaml)
+at your binary instead.
+
 ## Design choices
 
 - **Consensus:** Proof-of-Authority ([tornode/consensus/poa.py](tornode/consensus/poa.py)) — a fixed

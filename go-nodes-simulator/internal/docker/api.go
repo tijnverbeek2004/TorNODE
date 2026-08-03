@@ -7,6 +7,14 @@ import (
 	ntypes "github.com/tijnverbeek2004/nodetester/pkg/types"
 )
 
+// StartScriptPath is where a preset writes the command that launches its node.
+//
+// The container's own command waits for this file and execs it, so the node
+// comes back after `docker restart` instead of the container returning to an
+// idle sleep with a dead chain process inside it. Written in /tmp because that
+// is the one directory an unprivileged container user can always write to.
+const StartScriptPath = "/tmp/nodetester-start.sh"
+
 // API is the set of Docker operations the rest of nodetester depends on.
 //
 // This exists so chaos, assert, devnet, metrics, and the run engine can be

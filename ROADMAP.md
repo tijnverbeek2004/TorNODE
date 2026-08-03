@@ -69,7 +69,14 @@ only in tests.
 13. **Done** — [examples/tornode-devnet.yaml](go-nodes-simulator/examples/tornode-devnet.yaml):
     kills two of four validators, asserts the chain is still *advancing*, restarts one, layers
     latency and loss, heals, and finishes with a real `eth_chainId` call. 6/6 assertions pass.
-14. (Later) custom binary injection pointed at a user's own client speaking tornode's RPC/gossip.
+14. **Done** — Custom binary injection against a real client: see item 20.
+14b. **Done** — Preset nodes now survive `docker restart`. They are started by exec'ing into an
+    already-running container, so a restart brought back the idle keep-alive command and *not*
+    the chain process: the container reported `running` while the node inside it was gone, and
+    every restart assertion in every preset scenario passed against a dead node. Presets now
+    write a start script the container's own command execs, so a restart relaunches the node.
+    Currently wired for `tornode`; the mechanism is backward-compatible, so the other four
+    presets are unaffected until each is converted and verified.
 
 ### Product & safety — done
 
@@ -86,20 +93,31 @@ only in tests.
 19. **Done** — The tornode image is published to GHCR by CI, so `preset: tornode` needs no manual
     build step. Free and unlimited for public repositories.
 
+### Bring your own client — done
+
+20. **Done** — Bring your own node client. [blockchain/PROTOCOL.md](blockchain/PROTOCOL.md)
+    specifies the wire protocol; `tests/test_protocol_spec.py` re-implements every hashing rule
+    from the document and fails the build if spec and code drift;
+    [refclient](blockchain/examples/refclient) is an independent client written against the
+    document alone; and `examples/tornode-conformance.yaml` injects it into a devnet, kills
+    validators and its bootnode, degrades the link, and asserts it stayed synced with zero
+    rejected blocks. 5/5.
+
+    Writing it found three real bugs: a client that ignores non-consecutive gossiped blocks wedges
+    permanently (now called out in §4), preset nodes did not survive `docker restart` (see below),
+    and binary injection silently started nothing on non-root images.
 ### Still open
 
-20. **Bring your own node client.** The headline gap. An Ethereum *RPC* client can already drive a
-    tornode devnet, but a *node* client cannot join it: the gossip protocol is undocumented, so
-    `binary:` injection gives a user's executable nothing to implement against. Needs a
-    `PROTOCOL.md` (handshake, message envelope, block/tx JSON), a conformance scenario asserting
-    an injected binary reaches the same head under chaos, and a small reference client to prove
-    the spec is followable.
 21. Concurrent runs collide (AUDIT §3.12). Containers are named `node-1..N`, so two simultaneous
     runs clash on the names themselves, not merely the shared label. The real fix is per-run name
     prefixing, which changes how scenarios reference targets — worth doing deliberately rather
     than patching around.
 22. Solana's account model (blockchain item 5 above).
-23. Smaller leftovers: `devnet.WaitForBlocks` still rebuilds each preset from scratch, discarding
+23. The other four presets (`ethereum`, `bitcoin`, `cosmos`, `solana`) still lose their node
+    process on `docker restart` — see 14b. The fix is mechanical (write a start script instead of
+    exec'ing the launch command) but each needs verifying against its real image, and converting
+    presets blind is how working things break.
+24. Smaller leftovers: `devnet.WaitForBlocks` still rebuilds each preset from scratch, discarding
     what `Setup` learned (AUDIT §4.3); scenarios have no `name`/`description`, so two reports are
     indistinguishable; the TUI is fixed-width with no scrolling (`model.width` is captured and
     unused); `Collector.WriteReport` and `StatsCollector.Latest()` have no callers; `cmd`, `ci`,

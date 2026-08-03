@@ -68,6 +68,12 @@ four-validator TorNODE devnet, kills validators, degrades links, and asserts the
 cd go-nodes-simulator && ./nodetester run examples/tornode-devnet.yaml
 ```
 
+**And you can bring your own client.** [blockchain/PROTOCOL.md](blockchain/PROTOCOL.md)
+specifies the P2P protocol; [refclient](blockchain/examples/refclient) is a small
+client written against that document alone, and
+`examples/tornode-conformance.yaml` runs it through chaos and asserts it stayed
+synced and verified every block. Swap in your own binary to test it the same way.
+
 See [ROADMAP.md](ROADMAP.md) for the full picture.
 
 ## Repo layout

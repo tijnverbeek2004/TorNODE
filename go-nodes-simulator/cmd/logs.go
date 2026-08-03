@@ -44,6 +44,7 @@ var presetLogPaths = []string{
 	"/data/simd.log",
 	"/data/validator.log",
 	"/tmp/miner.log",
+	"/tmp/nodetester-binary.log",
 	"/var/log/p2p-node.log",
 }
 
